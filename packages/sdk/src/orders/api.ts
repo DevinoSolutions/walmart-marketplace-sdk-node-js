@@ -21,7 +21,16 @@ import { WalmartApiError, WalmartValidationError } from "../errors/index.js";
 import { OPERATIONS } from "../operations.js";
 import { applyCursor, type RequestSpec, type WalmartHttpClient } from "../client/http.js";
 import { parseInput } from "../schemas/validate.js";
-import { asIsoDate, asList, asNumber, asRecord, asString, getField } from "../schemas/wire.js";
+import {
+  asArray,
+  asIsoDate,
+  asList,
+  asNumber,
+  asRecord,
+  asString,
+  getField,
+  isRecord,
+} from "../schemas/wire.js";
 
 /** Default cancellation reason when the caller does not supply one. */
 export const DEFAULT_CANCELLATION_REASON = "CANCEL_BY_SELLER";
@@ -338,6 +347,13 @@ function verifyRefundAgainstOrder(
         `line "${input.lineNumber}" was charged in ${primary.currency}, not ${currency}`,
       );
     }
+    const recorded = recordedRefunds(line);
+    if (recorded === undefined) {
+      return refuseRefund(
+        "options.order",
+        `the refund history of line "${input.lineNumber}" could not be read, so the amount still refundable is unknown`,
+      );
+    }
     let requestedTotal = 0;
     for (const type of ["PRODUCT", "SHIPPING"] as const) {
       const wanted = input.charges.filter((c) => c.chargeType === type);
@@ -348,26 +364,29 @@ function verifyRefundAgainstOrder(
       }
       const amount = wanted.reduce((sum, c) => sum + (toCents(c.amount) ?? 0), 0);
       const tax = wanted.reduce((sum, c) => sum + (toCents(c.tax?.amount ?? 0) ?? 0), 0);
-      if (amount > charged.cents) {
+      const done = recorded[type];
+      const amountLeft = Math.max(0, charged.cents - done.cents);
+      const taxLeft = Math.max(0, charged.taxCents - done.taxCents);
+      if (amount > amountLeft) {
         refuseRefund(
           "lines",
-          `line "${input.lineNumber}" ${type} refund ${fromCents(amount)} exceeds the ${fromCents(charged.cents)} charged`,
+          `line "${input.lineNumber}" ${type} refund ${fromCents(amount)} exceeds the ${fromCents(amountLeft)} still refundable (${fromCents(charged.cents)} charged, ${fromCents(done.cents)} already refunded)`,
         );
       }
-      if (tax > charged.taxCents) {
+      if (tax > taxLeft) {
         refuseRefund(
           "lines",
-          `line "${input.lineNumber}" ${type} tax refund ${fromCents(tax)} exceeds the ${fromCents(charged.taxCents)} tax charged`,
+          `line "${input.lineNumber}" ${type} tax refund ${fromCents(tax)} exceeds the ${fromCents(taxLeft)} tax still refundable (${fromCents(charged.taxCents)} charged, ${fromCents(done.taxCents)} already refunded)`,
         );
       }
       requestedTotal += amount + tax;
     }
     const chargedTotal = primary.charges.reduce((sum, c) => sum + c.cents + c.taxCents, 0);
-    const alreadyRefunded = line.refunds.reduce(
-      (sum, r) =>
-        sum + Math.abs(toCents(r.amount ?? 0) ?? 0) + Math.abs(toCents(r.taxAmount ?? 0) ?? 0),
-      0,
-    );
+    const alreadyRefunded =
+      recorded.PRODUCT.cents +
+      recorded.PRODUCT.taxCents +
+      recorded.SHIPPING.cents +
+      recorded.SHIPPING.taxCents;
     if (requestedTotal + alreadyRefunded > chargedTotal) {
       refuseRefund(
         "lines",
@@ -375,6 +394,44 @@ function verifyRefundAgainstOrder(
       );
     }
   }
+}
+
+/** Refunds already recorded on a line, per charge type, in minor units. */
+type RecordedRefunds = Record<"PRODUCT" | "SHIPPING", { cents: number; taxCents: number }>;
+
+/**
+ * Reads the refunds a line already carries, straight from the wire, per charge type. Returns
+ * `undefined` (fail closed) when any recorded refund cannot be read exactly: a refund that is
+ * not an object, has no charges, or has a charge with an unknown type or an unreadable amount
+ * or tax. Treating such a refund as zero would let an over-refund through.
+ */
+function recordedRefunds(line: OrderLine): RecordedRefunds | undefined {
+  const totals: RecordedRefunds = {
+    PRODUCT: { cents: 0, taxCents: 0 },
+    SHIPPING: { cents: 0, taxCents: 0 },
+  };
+  for (const refund of asArray(line.raw.refund)) {
+    if (!isRecord(refund)) return undefined;
+    const charges = asArray(getField(getField(refund, "refundCharges"), "refundCharge"));
+    if (charges.length === 0) return undefined;
+    for (const entry of charges) {
+      const charge = getField(entry, "charge");
+      if (!isRecord(charge)) return undefined;
+      const type = asString(charge.chargeType);
+      if (type !== "PRODUCT" && type !== "SHIPPING") return undefined;
+      const amount = asNumber(getField(charge.chargeAmount, "amount"));
+      const cents = amount === undefined ? undefined : toCents(amount);
+      if (cents === undefined) return undefined;
+      totals[type].cents += Math.abs(cents);
+      if (charge.tax !== undefined && charge.tax !== null) {
+        const taxAmount = asNumber(getField(getField(charge.tax, "taxAmount"), "amount"));
+        const taxCents = taxAmount === undefined ? undefined : toCents(taxAmount);
+        if (taxCents === undefined) return undefined;
+        totals[type].taxCents += Math.abs(taxCents);
+      }
+    }
+  }
+  return totals;
 }
 
 /** Maps one wire order onto {@link WalmartOrder}. */

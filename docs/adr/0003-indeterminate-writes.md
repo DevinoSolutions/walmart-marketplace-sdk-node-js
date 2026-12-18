@@ -50,13 +50,16 @@ how a refund is paid twice. `requestWrite` therefore rethrows a `429` with `retr
 and a message that says not to resend blindly and names the read to do first. `408` is treated
 like a `5xx` (the server gave up waiting: unknown outcome). Reads keep `retryable: true`.
 
-Redirects are never followed on any request (`redirect: "error"`): a `307`/`308` would replay
+Redirects are never followed on any request, the OAuth token call included (`redirect: "error"`): a `307`/`308` would replay
 the write body at another URL and every redirect would carry `WM_SEC.ACCESS_TOKEN` along. A
 refused redirect is a transport failure, so on a write it is an indeterminate outcome.
 
 `orders.refund` also binds its input to its order (`purchaseOrderId`) and refuses amounts that
 are not a whole number of cents, above `maxAmount`, or (given the order) above what was
-charged; see contracts §13.
+charged less what each charge type was already refunded; see contracts §13. These checks are
+opt-in by input: the binding needs `purchaseOrderId` on the input and the amount rails need
+`options.order`; without them nothing about the order is checked, so callers should always pass
+`options.order` and `maxAmount`.
 
 ## Consequences
 

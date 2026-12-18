@@ -926,8 +926,8 @@ and Walmart's `upstreamCode` when there was a response, the original error as `c
 `guidance` sentence naming the read to do first. **No error these two writes throw ever has
 `retryable: true`**: a `429` is rethrown as a `WalmartApiError` with `retryable: false` and a
 message that says not to resend blindly (reads keep `retryable: true` for `429`/`5xx`).
-**Redirects are never followed** (`redirect: "error"`, every request): a `307`/`308` would replay
-the body and carry `WM_SEC.ACCESS_TOKEN` to another host. A redirect surfaces as a
+**Redirects are never followed** (`redirect: "error"`, every request including the token call):
+a `307`/`308` would replay the body and carry `WM_SEC.ACCESS_TOKEN` to another host. A redirect surfaces as a
 `WalmartNetworkError`, which on these writes means an indeterminate outcome. **ASSUMPTION:** that a `429` is a definite
 refusal (Walmart throttles at the gateway before the service sees the call), and that a `5xx`
 from this gateway may still have been applied (the cautious reading, not an observation).
@@ -1018,9 +1018,14 @@ from this gateway may still have been applied (the cautious reading, not an obse
   refused); `input.purchaseOrderId` (set by `buildFullRefund`) must equal the order id being
   refunded; `options.maxAmount` caps amounts plus tax; and when the caller passes
   `options.order` (the order read with `orders.get`) the SDK also checks it is the same order,
-  that each line and charge exists, that no charge or tax exceeds what was charged, and that the
-  line's total including refunds already recorded does not exceed what was charged. Without
-  `options.order` the line-level ceiling is not checked: Walmart enforces it (DOC-CITED).
+  that each line and charge exists, that no charge or tax exceeds what was charged **less what
+  was already refunded for that charge type**, and that the line's total including refunds
+  already recorded does not exceed what was charged. A refund already recorded on the line that
+  cannot be read exactly (no amount, unknown charge type, sub-cent value) is refused as
+  unreadable history; it is never counted as zero.
+  The order binding needs `purchaseOrderId` on the input and the amount rails need
+  `options.order`; without them nothing about the order is checked, and the line-level ceiling
+  is left to Walmart (DOC-CITED).
 - **Errors.** Not observed for this endpoint. A `4xx` is mapped through the §10 envelopes. The
   likely business refusals (refund exceeds the original charge, unknown order, a suspended
   partner's `403 FORBIDDEN.GMP_GATEWAY_API`) are ASSUMPTION as to wording and code.
@@ -1088,7 +1093,9 @@ currency }`, `customerRating`, `pageViews`, `lifecycleStatus`, `unpublishedDate`
   `truncated: true`: narrow `fromDate`/`toDate` or filter by reason rather than trust the list.
   `limit` has no documented maximum (ASSUMPTION; the owner's script used 200).
   `collectUnpublishedItems` returns `{ items, totalCount, truncated }` (the iterator cannot carry
-  the flag). A page failing mid-walk throws `WalmartPartialResultError` with the `items` gathered
+  the flag). `truncated` means the server ended paging with items still unfetched; when the walk
+  starts from a caller-supplied `nextCursor` the count (which covers the whole list) is not compared
+  with the items gathered, because the earlier pages are legitimately absent. A page failing mid-walk throws `WalmartPartialResultError` with the `items` gathered
   so far and the `resumeCursor` of the page that failed (reads are safe to repeat).
 
 ### Left out, and why

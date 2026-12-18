@@ -74,6 +74,32 @@ describe("insights.collectUnpublishedItems", () => {
     expect(result.truncated).toBe(true);
   });
 
+  it("is not truncated merely because the walk started from a caller-supplied cursor", async () => {
+    // totalCount covers the whole list; the pages before c5 were never asked for.
+    const { client } = createHarness([
+      pages({
+        c5: ok(["E", "F"], { nextCursor: "c6", totalCount: 57 }),
+        c6: ok(["G"], { totalCount: 57 }),
+      }),
+    ]);
+    const result = await client.insights.collectUnpublishedItems({ ...params, nextCursor: "c5" });
+    expect(result.items.map((i) => i.sku)).toEqual(["E", "F", "G"]);
+    expect(result.totalCount).toBe(57);
+    expect(result.truncated).toBe(false);
+  });
+
+  it("still flags truncated from a supplied cursor when paging ends on an unused cursor", async () => {
+    const { client } = createHarness([
+      pages({
+        c5: ok(["E"], { nextCursor: "c6", totalCount: 57 }),
+        c6: ok([], { nextCursor: "c7" }),
+      }),
+    ]);
+    const result = await client.insights.collectUnpublishedItems({ ...params, nextCursor: "c5" });
+    expect(result.items.map((i) => i.sku)).toEqual(["E"]);
+    expect(result.truncated).toBe(true);
+  });
+
   it("is not truncated for a single complete page with no count", async () => {
     const { client } = createHarness([pages({ "": ok(["A"]) })]);
     expect((await client.insights.collectUnpublishedItems(params)).truncated).toBe(false);

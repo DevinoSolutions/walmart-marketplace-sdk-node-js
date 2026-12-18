@@ -160,10 +160,10 @@ describe("orders.refund amount rails (nothing is sent when one trips)", () => {
     const { client, calls } = createHarness([jsonRoute("POST", "/refund", refundResponse)]);
     await expect(
       client.orders.refund("PO-FIXTURE-1", productLine(100.01), { order }),
-    ).rejects.toThrow(/PRODUCT refund 100.01 exceeds the 100 charged/);
+    ).rejects.toThrow(/PRODUCT refund 100.01 exceeds the 100 still refundable/);
     await expect(
       client.orders.refund("PO-FIXTURE-1", productLine(100, 5.01), { order }),
-    ).rejects.toThrow(/tax refund 5.01 exceeds the 5 tax charged/);
+    ).rejects.toThrow(/tax refund 5.01 exceeds the 5 tax still refundable/);
     expect(calls).toHaveLength(0);
   });
 
@@ -187,7 +187,7 @@ describe("orders.refund amount rails (nothing is sent when one trips)", () => {
         },
         { order },
       ),
-    ).rejects.toThrow(/exceeds the 100 charged/);
+    ).rejects.toThrow(/exceeds the 100 still refundable/);
     expect(calls).toHaveLength(0);
   });
 
@@ -253,6 +253,162 @@ describe("orders.refund amount rails (nothing is sent when one trips)", () => {
     expect(result.requestedTotal).toBe(105);
     expect(refundCalls(calls)).toHaveLength(1);
     expect(JSON.stringify(refundCalls(calls)[0]?.bodyJson)).not.toContain("maxAmount");
+  });
+});
+
+describe("orders.refund counts already-refunded money per charge type", () => {
+  type Wire = {
+    order: {
+      orderLines: {
+        orderLine: Array<{ charges: { charge: unknown[] }; refund: unknown }>;
+      };
+    };
+  };
+
+  /** A 100 PRODUCT (tax 5) + 5 SHIPPING (tax 0.25) line, with the given refund entries. */
+  async function orderWithRefunds(refundCharges: unknown[] | null) {
+    const wire = structuredClone(deliveredOrderFixture) as unknown as Wire;
+    const line = wire.order.orderLines.orderLine[0];
+    if (line === undefined) throw new Error("fixture has no line");
+    line.charges.charge.push({
+      chargeType: "SHIPPING",
+      chargeName: "Shipping",
+      chargeAmount: { currency: "CAD", amount: 5 },
+      tax: { taxName: "TAX", taxAmount: { currency: "CAD", amount: 0.25 } },
+      isDiscount: false,
+    });
+    line.refund =
+      refundCharges === null ? null : { refundCharges: { refundCharge: refundCharges } };
+    const { client } = createHarness([jsonRoute("GET", "/v3/orders/PO-FIXTURE-1", wire)]);
+    return client.orders.get("PO-FIXTURE-1");
+  }
+
+  const refunded = (
+    chargeType: string,
+    amount: number | string | undefined,
+    tax: number | undefined,
+  ) => ({
+    charge: {
+      chargeType,
+      chargeAmount: { currency: "CAD", ...(amount === undefined ? {} : { amount }) },
+      ...(tax === undefined
+        ? {}
+        : { tax: { taxName: "TAX", taxAmount: { currency: "CAD", amount: tax } } }),
+      isDiscount: false,
+    },
+  });
+
+  const shippingLine = (amount: number, tax?: number): RefundOrderInput => ({
+    lines: [
+      {
+        lineNumber: "1",
+        reason: "DamagedItem",
+        charges: [
+          {
+            chargeType: "SHIPPING",
+            amount,
+            ...(tax === undefined ? {} : { tax: { amount: tax } }),
+          },
+        ],
+      },
+    ],
+  });
+
+  it("refuses more PRODUCT money once PRODUCT is fully refunded, even though the line total has room", async () => {
+    // PRODUCT 100 + 5 tax is gone; SHIPPING 5 + 0.25 is untouched. 5 <= 100 and
+    // 105 + 5 <= 110.25, so only a per-type check catches this.
+    const order = await orderWithRefunds([refunded("PRODUCT", -100, -5)]);
+    const { client, calls } = createHarness([jsonRoute("POST", "/refund", refundResponse)]);
+    await expect(client.orders.refund("PO-FIXTURE-1", productLine(5), { order })).rejects.toThrow(
+      /PRODUCT refund 5 exceeds the 0 still refundable/,
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refuses the smallest PRODUCT amount (0.01) once PRODUCT is fully refunded", async () => {
+    const order = await orderWithRefunds([refunded("PRODUCT", -100, -5)]);
+    const { client, calls } = createHarness([jsonRoute("POST", "/refund", refundResponse)]);
+    await expect(
+      client.orders.refund("PO-FIXTURE-1", productLine(0.01), { order }),
+    ).rejects.toBeInstanceOf(WalmartValidationError);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("still allows the untouched SHIPPING charge after PRODUCT is fully refunded", async () => {
+    const order = await orderWithRefunds([refunded("PRODUCT", -100, -5)]);
+    const { client, calls } = createHarness([jsonRoute("POST", "/refund", refundResponse)]);
+    await client.orders.refund("PO-FIXTURE-1", shippingLine(5, 0.25), { order });
+    expect(refundCalls(calls)).toHaveLength(1);
+  });
+
+  it("accepts exactly what is left of a partly refunded PRODUCT charge, and refuses one cent more", async () => {
+    const order = await orderWithRefunds([refunded("PRODUCT", -60, -3)]);
+    const { client, calls } = createHarness([jsonRoute("POST", "/refund", refundResponse)]);
+    await client.orders.refund("PO-FIXTURE-1", productLine(40, 2), { order });
+    expect(refundCalls(calls)).toHaveLength(1);
+    await expect(
+      client.orders.refund("PO-FIXTURE-1", productLine(40.01, 2), { order }),
+    ).rejects.toThrow(/PRODUCT refund 40.01 exceeds the 40 still refundable/);
+    await expect(
+      client.orders.refund("PO-FIXTURE-1", productLine(40, 2.01), { order }),
+    ).rejects.toThrow(/PRODUCT tax refund 2.01 exceeds the 2 tax still refundable/);
+    expect(refundCalls(calls)).toHaveLength(1);
+  });
+
+  it("sums several recorded refunds of one charge type", async () => {
+    const order = await orderWithRefunds([
+      refunded("PRODUCT", -30, -1.5),
+      refunded("PRODUCT", -30, -1.5),
+    ]);
+    const { client, calls } = createHarness([jsonRoute("POST", "/refund", refundResponse)]);
+    await expect(
+      client.orders.refund("PO-FIXTURE-1", productLine(40.01), { order }),
+    ).rejects.toThrow(/exceeds the 40 still refundable/);
+    await client.orders.refund("PO-FIXTURE-1", productLine(40, 2), { order });
+    expect(refundCalls(calls)).toHaveLength(1);
+  });
+
+  describe("a recorded refund the SDK cannot read fails closed", () => {
+    const unreadable: Array<[string, unknown[]]> = [
+      ["no amount", [refunded("PRODUCT", undefined, -5)]],
+      ["a non-numeric amount", [refunded("PRODUCT", "n/a", -5)]],
+      ["a sub-cent amount", [refunded("PRODUCT", -0.004, undefined)]],
+      ["an unknown charge type", [refunded("MYSTERY", -100, -5)]],
+      ["an empty refund entry", [{}]],
+    ];
+
+    it.each(unreadable)("%s", async (_name, entries) => {
+      const order = await orderWithRefunds(entries);
+      const { client, calls } = createHarness([jsonRoute("POST", "/refund", refundResponse)]);
+      await expect(client.orders.refund("PO-FIXTURE-1", productLine(1), { order })).rejects.toThrow(
+        /refund history of line "1" could not be read/,
+      );
+      expect(calls).toHaveLength(0);
+    });
+
+    it("an unreadable tax on a recorded refund", async () => {
+      const entry = refunded("PRODUCT", -100, undefined);
+      (entry.charge as Record<string, unknown>).tax = { taxName: "TAX", taxAmount: {} };
+      const order = await orderWithRefunds([entry]);
+      const { client, calls } = createHarness([jsonRoute("POST", "/refund", refundResponse)]);
+      await expect(client.orders.refund("PO-FIXTURE-1", productLine(1), { order })).rejects.toThrow(
+        /could not be read/,
+      );
+      expect(calls).toHaveLength(0);
+    });
+
+    it("a line with no refund at all is not treated as unreadable", async () => {
+      const order = await orderWithRefunds(null);
+      const { client, calls } = createHarness([jsonRoute("POST", "/refund", refundResponse)]);
+      await client.orders.refund("PO-FIXTURE-1", productLine(100, 5), { order });
+      expect(refundCalls(calls)).toHaveLength(1);
+    });
+
+    it("without options.order nothing is read, so nothing is refused on history", async () => {
+      const { client, calls } = createHarness([jsonRoute("POST", "/refund", refundResponse)]);
+      await client.orders.refund("PO-FIXTURE-1", productLine(1));
+      expect(refundCalls(calls)).toHaveLength(1);
+    });
   });
 });
 

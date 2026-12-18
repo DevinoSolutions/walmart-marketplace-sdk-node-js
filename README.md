@@ -121,6 +121,27 @@ try {
 // Walmart's answer to the refund still shows `refund: null`; proof is a later orders.get.
 ```
 
+The safety checks are opt-in by what you pass, so know what each one needs:
+
+- **The order binding** (the input is refused if it was built for another order) needs
+  `purchaseOrderId` on the input. `buildFullRefund` sets it; a hand-written input without it is
+  not bound to any order.
+- **The amount rails** (no charge, tax or line total above what was charged, counting refunds
+  the line already carries; the order must be the one being refunded) need `options.order`,
+  the order read with `orders.get`. If a refund already recorded on the line cannot be read
+  exactly, the call is refused rather than assumed to be zero.
+- **`maxAmount`** is a ceiling on amounts plus tax, checked whether or not you pass `order`.
+- Without `purchaseOrderId` on the input and without `options.order`, **nothing about the
+  order is checked** and the amounts go to Walmart as given.
+
+Always pass `options.order` and `maxAmount`, and build the input with `buildFullRefund` when
+you can.
+
+Redirects are never followed (`redirect: "error"`): this applies to every request the client
+makes, including the OAuth token call, because a redirect would carry credentials and a write
+body to another host. A redirect surfaces as a `WalmartNetworkError`, which on a write means an
+indeterminate outcome.
+
 `shipping.updateTemplate` takes the template as read:
 `shippingTemplateToUpdateInput(await client.shipping.getTemplate(id))`, edited. It follows
 Walmart's reference but has not been seen to succeed against Canada (contracts §13).

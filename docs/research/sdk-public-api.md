@@ -91,8 +91,14 @@ insights.collectUnpublishedItems(params: ListUnpublishedItemsParams, options?): 
   amounts finite and at least one cent; `input.purchaseOrderId` (set by `buildFullRefund`) equals
   `po`, so one order's amounts cannot be posted to another; `maxAmount` caps amounts plus tax;
   and with `order` (read via `orders.get`) the same order id, existing lines, and no charge, tax
-  or line total above what was charged (counting refunds already recorded). Pass `order` and
-  `maxAmount` whenever the amounts came from anywhere but `buildFullRefund`.
+  or line total above what was charged (counting refunds already recorded, per charge type: a
+  fully refunded `PRODUCT` charge cannot be refunded again because `SHIPPING` still has room).
+  A refund already recorded on the line that the SDK cannot read exactly (no amount, an unknown
+  charge type, a sub-cent value) is refused as unreadable history, never counted as zero.
+  **What each check needs:** the order binding needs `purchaseOrderId` on the input (set by
+  `buildFullRefund`; absent on a hand-written input); the amount rails need `options.order`;
+  without them **nothing about the order is checked**. Always pass `options.order` and
+  `maxAmount`.
 - `orders.refund` takes **positive** amounts and sends them negated, one `PRODUCT` (`ItemPrice`)
   charge with its tax per line, optionally a `SHIPPING` charge. `reason` is one of
   `REFUND_REASONS` (an enum, no free text). The result says Walmart accepted the call
@@ -159,8 +165,9 @@ JSON-safe `toJSON()`.
 
 `WalmartUpstreamError` describes one entry of Walmart's `error[]` array.
 
-Every request is sent with `redirect: "error"`: a redirect is never followed (it would replay a
-POST/PUT body and carry the access token to another host) and surfaces as a `WalmartNetworkError`.
+Every request is sent with `redirect: "error"`, **including the OAuth token call**: a redirect is
+never followed (it would replay a POST/PUT body, or the client credentials, and carry the access
+token to another host) and surfaces as a `WalmartNetworkError`.
 
 The SDK never retries. `retryable` states whether a retry is _permissible_, and the caller
 decides — deliberately, because retrying a write here can double-ship an order. See

@@ -6,6 +6,10 @@
 // bracket key (`orders["refund"](`) or a destructure (`const { refund } = client.orders`) is
 // caught exactly like the plain form. The rules are receiver-independent on purpose: a live
 // test has no business touching a write verb through ANY object.
+//
+// A computed member whose key is not a plain literal (`o[k]`, `o["re" + "fund"]`,
+// `o?.[name](...)`) can reach any method without spelling it, so it is rejected outright: the
+// live suite indexes with literals only (`items[0]`, `row["field"]`).
 
 interface Finding {
   line: number;
@@ -112,7 +116,13 @@ export function buildRules(writeIds: readonly string[]): Rule[] {
       why: `unqualified mutating call ${verb}(...)`,
     });
   }
-  // Dynamic member access can hide any of the above.
+  // Dynamic member access can hide any of the above. A computed key that is not a lone
+  // string/number literal (`o[k]`, `o["re" + "fund"]`, `o?.[k]`, `f()[k]`) is rejected on any
+  // receiver; keywords before `[` (`return [..]`, `of [..]`) are array literals, not access.
+  rules.push({
+    re: /(?:\b(?!(?:return|of|in|typeof|await|yield|case|else|void|throw|new|default|extends|as|delete)\b)[A-Za-z_$][\w$]*|[)\]])\s*(?:\?\.\s*)?\[\s*(?!\])(?!(?:\d+|"[^"\n]*"|'[^'\n]*'|`[^`$\n]*`)\s*\])/,
+    why: "computed member access with a non-literal key (can reach a write without naming it)",
+  });
   rules.push({
     re: /\bReflect\s*\.\s*(get|apply)\b/,
     why: "Reflect member access can hide a write",
@@ -176,6 +186,14 @@ const MUST_FAIL: Array<[string, string]> = [
   ["raw fetch", "await fetch(url);"],
   ["raw verb", 'await x({ method: "POST" });'],
   ["Reflect", 'Reflect.get(client.orders, "re" + "fund");'],
+  ["computed key variable", "const k = name;\nawait o[k](po, input);"],
+  ["computed key built from literals", 'await o["re" + "fund"](po, input);'],
+  ["computed key on the client", "await client.orders[method](po, input);"],
+  ["optional computed key", "await o?.[k](po, input);"],
+  ["computed key after a call", "await getOrders()[k](po, input);"],
+  ["computed key after an index", "await groups[0][k](po, input);"],
+  ["computed key split over lines", "await o[\n  k\n](po, input);"],
+  ["computed key read, not called", "const f = o[k];"],
 ];
 
 /** Source that must NOT be rejected (reads, pure helpers, prose in comments). */
@@ -193,6 +211,10 @@ const MUST_PASS: Array<[string, string]> = [
   ],
   ["block comment", "/*\n * client.orders.refund(po)\n * orders?.refund(\n */\nconst a = 1;"],
   ["field names that merely contain a verb", "const x = row.updatedAt ?? row.shipped;"],
+  ["numeric index", "const first = page.items[0];\nconst last = rows[12];"],
+  ["literal string key", 'const v = row["field"];\nconst w = row?.["field"];'],
+  ["array literals after keywords", "for (const x of [a, b]) void x;\nreturn [1, 2];"],
+  ["array literal and type syntax", "const a = [1, 2];\nconst b: string[] = [];"],
 ];
 
 /**

@@ -160,7 +160,12 @@ export class InsightsApiImpl implements InsightsApi {
     return {
       items,
       totalCount,
-      truncated: stoppedEarly || (totalCount !== undefined && items.length < totalCount),
+      // `truncated` means the server ended paging with items still unfetched. The count covers
+      // the whole list, so it only says anything when the walk began at the first page; from a
+      // caller-supplied cursor the earlier pages are legitimately absent from `items`.
+      truncated:
+        stoppedEarly ||
+        (params.nextCursor === undefined && totalCount !== undefined && items.length < totalCount),
     };
   }
 
