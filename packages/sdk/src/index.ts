@@ -27,4 +27,5 @@ export { TOKEN_REFRESH_SKEW_MS } from "./auth/index.js";
 export { FEED_PART_NAME, GLOBAL_FEED_TYPES } from "./feeds/api.js";
 export { INVENTORY_UNIT } from "./inventory/api.js";
 export { PRICE_MAX_ITEMS } from "./price/api.js";
-export { DEFAULT_CANCELLATION_REASON } from "./orders/api.js";
+export { DEFAULT_CANCELLATION_REASON, REFUND_REASONS } from "./orders/api.js";
+export { shippingTemplateToUpdateInput } from "./shipping/api.js";

@@ -8,8 +8,7 @@
 // The forbidden list is DERIVED, not hand-maintained: it loads packages/sdk/src/operations.ts
 // and turns every `access: "write"` entry into a forbidden token. Adding a mutating operation
 // to the SDK therefore extends this guard automatically. A handful of not-yet-implemented
-// write surfaces (item retirement, refunds) are listed explicitly so they are blocked the day
-// someone adds them.
+// write surface (item retirement) is listed explicitly so it is blocked the day someone adds it.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -25,9 +24,11 @@ const fail = (msg: string): void => {
   console.error(`FAIL ${msg}`);
 };
 
-// Write surfaces the SDK does not implement yet. Listed so that the day `items.retire` or
-// `orders.refund` lands, a live test that calls it is rejected before the account is touched.
-const FUTURE_WRITE_IDS = ["items.retire", "orders.refund"] as const;
+// Write surfaces the SDK does not implement yet. Listed so that the day `items.retire` lands, a
+// live test that calls it is rejected before the account is touched. (`orders.refund` and
+// `shipping.updateTemplate` left this list when they were implemented: they are now in
+// operations.ts as writes, so the guard derives them.)
+const FUTURE_WRITE_IDS = ["items.retire"] as const;
 
 // Mutating verbs, blocked even unqualified (`await ship(...)` via a local alias).
 const MUTATING_VERBS = [
@@ -38,6 +39,7 @@ const MUTATING_VERBS = [
   "ship",
   "cancel",
   "refund",
+  "updateTemplate",
 ] as const;
 
 const operationsModule = (await import(pathToFileURL(operationsFile).href)) as {

@@ -1,0 +1,62 @@
+{
+  "id": "TEMPLATE-FIXTURE-1",
+  "name": "Default Template",
+  "type": "DEFAULT",
+  "rateModelType": "PER_SHIPMENT_PRICING",
+  "status": "ACTIVE",
+  "isMigrated": true,
+  "createdBy": "fixture-user",
+  "modifiedBy": "fixture-user",
+  "createdDate": 1793794844658,
+  "modifiedDate": 1793794844658,
+  "shippingMethods": [
+    {
+      "shipMethod": "STANDARD",
+      "status": "ACTIVE",
+      "configurations": [
+        {
+          "regions": [
+            {
+              "regionCode": "4001",
+              "regionName": "Alberta",
+              "subRegions": [
+                {
+                  "subRegionCode": "6001",
+                  "subRegionName": "Fixture Subregion",
+                  "states": [
+                    {
+                      "stateCode": "4001",
+                      "stateName": "Alberta",
+                      "stateSubregions": [
+                        { "stateSubregionCode": "6001", "stateSubregionName": "Fixture Subregion" }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "addressTypes": ["STREET", "PO_BOX"],
+          "transitTime": 7,
+          "perShippingCharge": {
+            "unitOfMeasure": "LB",
+            "shippingAndHandling": { "amount": 0, "currency": "CAD" },
+            "chargePerWeight": { "amount": 0, "currency": "CAD" }
+          },
+          "tieredShippingCharges": []
+        },
+        {
+          "regions": [{ "regionCode": "4002", "regionName": "Ontario" }],
+          "addressTypes": ["STREET"],
+          "transitTime": 7,
+          "perShippingCharge": {
+            "unitOfMeasure": "LB",
+            "shippingAndHandling": { "amount": 0, "currency": "CAD" },
+            "chargePerWeight": { "amount": 0, "currency": "CAD" }
+          },
+          "tieredShippingCharges": []
+        }
+      ]
+    }
+  ]
+}

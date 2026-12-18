@@ -53,11 +53,12 @@ interface WalmartClient {
   readonly feeds: FeedsApi; // submit (WRITE), getStatus, list
   readonly inventory: InventoryApi; // get, update (WRITE)
   readonly price: PriceApi; // update (WRITE)
-  readonly orders: OrdersApi; // list, listAll, get, acknowledge/ship/cancel (WRITE)
+  readonly orders: OrdersApi; // list, listAll, get, acknowledge/ship/cancel/refund (WRITE), buildFullRefund (pure)
   readonly lagTime: LagTimeApi; // get
   readonly catalog: CatalogApi; // search
-  readonly shipping: ShippingApi; // listTemplates, getTemplate
+  readonly shipping: ShippingApi; // listTemplates, getTemplate, updateTemplate (WRITE)
   readonly reports: ReportsApi; // list, get, getDownload (no request method on purpose)
+  readonly insights: InsightsApi; // listUnpublishedItems, listAllUnpublishedItems
 }
 ```
 
@@ -73,6 +74,37 @@ The last four modules and `feeds.list` are read-only and were added for the ops 
 - `shipping.listTemplates()` / `shipping.getTemplate(id)` - read-only shipping templates.
 - `reports.list` / `reports.get(id)` / `reports.getDownload(id)` - existing report requests and
   the short-lived pre-signed download URL (never fetched by the SDK; treat it as a credential).
+
+### Refund, template update and unpublished-item insights (contracts §13)
+
+```ts
+orders.refund(purchaseOrderId: string, input: RefundOrderInput, options?): Promise<RefundOrderResult>; // WRITE, MONEY
+orders.buildFullRefund(order: WalmartOrder, lineNumber: string, reason: RefundReason): RefundOrderInput; // pure
+shipping.updateTemplate(templateId: string, input: UpdateShippingTemplateInput, options?): Promise<UpdateShippingTemplateResult>; // WRITE
+shippingTemplateToUpdateInput(template: ShippingTemplate): UpdateShippingTemplateInput; // pure
+insights.listUnpublishedItems(params: ListUnpublishedItemsParams, options?): Promise<UnpublishedItemsPage>;
+insights.listAllUnpublishedItems(params: ListUnpublishedItemsParams, options?): AsyncIterableIterator<UnpublishedItem>;
+```
+
+- `orders.refund` takes **positive** amounts and sends them negated, one `PRODUCT` (`ItemPrice`)
+  charge with its tax per line, optionally a `SHIPPING` charge. `reason` is one of
+  `REFUND_REASONS` (an enum, no free text). The result says Walmart accepted the call
+  (`status: 200`) and reports `requestedTotal`; **it is not proof the buyer was refunded**:
+  Walmart's answer still shows `refund: null`. Read the order with `orders.get` and check each
+  line's `refunds`. `orders.buildFullRefund(order, lineNumber, reason)` builds the input that
+  refunds a whole line (and refuses a cancelled line or one that already carries a refund).
+- `shipping.updateTemplate` sends the template as read. Get the input with
+  `shippingTemplateToUpdateInput(await shipping.getTemplate(id))`, edit it, pass it back. The
+  method is implemented per Walmart's reference but has **never been seen to succeed** against
+  Canada (contracts §13).
+- Both writes are sent once and never retried. A `5xx`, network error, timeout or abort after
+  dispatch throws `WalmartIndeterminateWriteError` (below): the outcome is unknown, so read
+  the order or template before sending again. `4xx` and `429` are ordinary errors: Walmart
+  refused, nothing changed.
+- `insights.listUnpublishedItems({ fromDate, ... })` reads the unpublished-item reasons
+  (`items[].reasons`) and `listAllUnpublishedItems` follows `nextCursor`. The cursor and count
+  are an **ASSUMPTION** (the live answer carried neither); a page with `truncated: true` means
+  Walmart counted more items than it returned, so narrow the date range.
 
 `items.listAll` and `orders.listAll` are async iterators over every page.
 
@@ -106,19 +138,23 @@ price changed. See contracts §6 to §8.
 All errors extend `WalmartError`, carry a `code` and the request's `correlationId`, and have a
 JSON-safe `toJSON()`.
 
-| Class                       | `code`           | Extra fields                                                |
-| --------------------------- | ---------------- | ----------------------------------------------------------- |
-| `WalmartConfigurationError` | `configuration`  |                                                             |
-| `WalmartValidationError`    | `validation`     | `issues: { path, message }[]`                               |
-| `WalmartAuthError`          | `authentication` | `status?`, `upstreamCode?`, `body?`                         |
-| `WalmartNetworkError`       | `network`        | `timeout`                                                   |
-| `WalmartApiError`           | `api`            | `status`, `upstreamCode?`, `body?`, `errors[]`, `retryable` |
+| Class                            | `code`           | Extra fields                                                                                      |
+| -------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------- |
+| `WalmartConfigurationError`      | `configuration`  |                                                                                                   |
+| `WalmartValidationError`         | `validation`     | `issues: { path, message }[]`                                                                     |
+| `WalmartAuthError`               | `authentication` | `status?`, `upstreamCode?`, `body?`                                                               |
+| `WalmartNetworkError`            | `network`        | `timeout`                                                                                         |
+| `WalmartApiError`                | `api`            | `status`, `upstreamCode?`, `body?`, `errors[]`, `retryable`                                       |
+| `WalmartIndeterminateWriteError` | `indeterminate`  | `operation`, `target?`, `submittedAt`, `status?`, `upstreamCode?`, `guidance`, `retryable: false` |
 
 `WalmartUpstreamError` describes one entry of Walmart's `error[]` array.
 
 The SDK never retries. `retryable` states whether a retry is _permissible_, and the caller
 decides — deliberately, because retrying a write here can double-ship an order. See
-[ADR 0001](../adr/0001-thin-fetch-client.md).
+[ADR 0001](../adr/0001-thin-fetch-client.md). For the money-moving writes (`orders.refund`,
+`shipping.updateTemplate`) an unknown outcome is its own error type,
+`WalmartIndeterminateWriteError`, never retryable and never mistaken for a plain `WalmartApiError`;
+see [ADR 0003](../adr/0003-indeterminate-writes.md).
 
 ## Types
 
@@ -129,10 +165,14 @@ Exported type-only from the root: `WalmartMarket`, `RequestOptions`, `WalmartCli
 `InventoryQuantity`, `InventoryRecord`, `UpdateInventoryInput`, `InventoryApi`,
 `PriceFeedHeader`, `PriceUpdateItem`, `PriceUpdateInput`, `PriceUpdateResult`, `PriceApi`,
 `OrderStatus`, `OrderLine`, `WalmartOrder`, `ListOrdersParams`, `OrdersPage`, `ShipmentLine`,
-`ShipOrderInput`, `CancelOrderInput`, `OrdersApi`, `ListFeedsParams`, `FeedSummary`,
+`ShipOrderInput`, `CancelOrderInput`, `OrderLineRefundCharge`, `RefundReason`, `RefundChargeType`,
+`RefundTaxInput`, `RefundChargeInput`, `RefundLineInput`, `RefundOrderInput`, `RefundOrderResult`,
+`OrdersApi`, `ListFeedsParams`, `FeedSummary`,
 `FeedsPage`, `LagTimeRecord`, `LagTimeApi`, `CatalogSearchParams`, `CatalogItem`,
 `CatalogSearchResult`, `CatalogApi`, `ShippingTemplateSummary`, `ShippingTemplatesPage`,
-`ShippingTemplateMethod`, `ShippingTemplate`, `ShippingApi`, `ListReportsParams`,
+`ShippingTemplateMethod`, `ShippingTemplate`, `ShippingTemplateType`, `ShippingRateModelType`,
+`UpdateShippingTemplateMethod`, `UpdateShippingTemplateInput`, `UpdateShippingTemplateResult`,
+`ShippingApi`, `ListUnpublishedItemsParams`, `UnpublishedItem`, `UnpublishedItemsPage`, `InsightsApi`, `ListReportsParams`,
 `ReportRequest`, `ReportsPage`, `ReportDownload`, `ReportsApi`, `WalmartClient`.
 
 Every response type carries a `raw` field holding the untouched wire object, so a field the
@@ -166,6 +206,7 @@ consumer building a permission gate should read it rather than re-deriving the l
 | `INVENTORY_UNIT`              | `"EACH"`                                              |
 | `PRICE_MAX_ITEMS`             | `100`                                                 |
 | `DEFAULT_CANCELLATION_REASON` | `"CANCEL_BY_SELLER"`                                  |
+| `REFUND_REASONS`              | the eleven documented `refundReason` values           |
 | `REDACTED`                    | `"[redacted]"`                                        |
 
 ## Testing subpath

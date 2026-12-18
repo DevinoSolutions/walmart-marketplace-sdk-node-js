@@ -352,11 +352,70 @@ export interface ShippingTemplate extends ShippingTemplateSummary {
   raw: Record<string, unknown>;
 }
 
+/** `DEFAULT` cannot be created, deleted or disabled, and a template's type cannot change. */
+export type ShippingTemplateType = "DEFAULT" | "CUSTOM";
+
+export type ShippingRateModelType = "TIERED_PRICING" | "PER_SHIPMENT_PRICING";
+
+/**
+ * One shipping method in an update body. Keys beyond the three typed here are sent as given, so
+ * a method read from Walmart round-trips unchanged.
+ */
+export interface UpdateShippingTemplateMethod {
+  shipMethod: string;
+  status?: string;
+  /** Regions, transit times and charges, exactly as `getTemplate` returned them. */
+  configurations: Record<string, unknown>[];
+  [key: string]: unknown;
+}
+
+/**
+ * Body for `shipping.updateTemplate`. Walmart replaces the whole template, so send the
+ * complete template, not a patch: start from `shippingTemplateToUpdateInput`.
+ */
+export interface UpdateShippingTemplateInput {
+  /** Defaults to the `templateId` argument; any other value is rejected locally. */
+  id?: string;
+  /**
+   * Walmart requires template names to be unique per seller (case-insensitive, at most 25
+   * letters, digits and spaces). Resending a template's own current name was answered
+   * `400 INVALID_REQUEST_CONTENT.GMP_SHIPPING_TEMPLATE_API` ("name already used") on Walmart
+   * Canada on 2026-11-29: see `docs/research/walmart-api-contracts.md`.
+   */
+  name: string;
+  type: ShippingTemplateType;
+  rateModelType: ShippingRateModelType;
+  status?: string;
+  shippingMethods: UpdateShippingTemplateMethod[];
+}
+
+/** What `shipping.updateTemplate` returns once Walmart accepts the update. */
+export interface UpdateShippingTemplateResult {
+  templateId: string;
+  /** HTTP status, `200`. */
+  status: number;
+  /** The template as Walmart echoed it, when the response body carried one. */
+  template?: ShippingTemplate;
+  correlationId: string;
+  raw: unknown;
+}
+
 export interface ShippingApi {
   /** `GET /v3/settings/shipping/templates`. */
   listTemplates(options?: RequestOptions): Promise<ShippingTemplatesPage>;
   /** `GET /v3/settings/shipping/templates/{templateId}`. */
   getTemplate(templateId: string, options?: RequestOptions): Promise<ShippingTemplate>;
+  /**
+   * WRITE. `PUT /v3/settings/shipping/templates/{templateId}`: replaces the template. Sent
+   * exactly once, never retried. When the outcome is unknown (timeout, dropped connection,
+   * `5xx`) it throws `WalmartIndeterminateWriteError`: read the template back with
+   * `getTemplate` before sending again. Verify even a `200` by reading the template back.
+   */
+  updateTemplate(
+    templateId: string,
+    input: UpdateShippingTemplateInput,
+    options?: RequestOptions,
+  ): Promise<UpdateShippingTemplateResult>;
 }
 
 // ---------------------------------------------------------------------------
@@ -504,12 +563,31 @@ export interface PriceApi {
 export type OrderStatus =
   "CREATED" | "ACKNOWLEDGED" | "SHIPPED" | "DELIVERED" | "CANCELLED" | "REFUND";
 
+/** One refund charge on an order line, as an order read reports it. */
+export interface OrderLineRefundCharge {
+  /** Walmart's refund reason, when the read carries it. */
+  reason?: string;
+  chargeType?: string;
+  chargeName?: string;
+  currency?: string;
+  /** Signed as Walmart sends it: a refund is negative. */
+  amount?: number;
+  taxName?: string;
+  /** Signed as Walmart sends it: a refund is negative. */
+  taxAmount?: number;
+}
+
 export interface OrderLine {
   lineNumber?: string;
   sku?: string;
   productName?: string;
   quantityAmount?: number;
   status?: string;
+  /**
+   * Refund charges recorded on the line; empty when none. Walmart's refund POST answers with
+   * `refund: null`, so this fills in only on a later `orders.get`.
+   */
+  refunds: OrderLineRefundCharge[];
   raw: Record<string, unknown>;
 }
 
@@ -580,6 +658,83 @@ export interface CancelOrderInput {
   reason?: string;
 }
 
+/**
+ * Refund reasons Walmart documents for `orderRefund`. Only `ItemNotReceivedByCustomer` has
+ * been exercised against Walmart Canada (2026-12-03); the rest come from the US and Global
+ * reference pages.
+ */
+export type RefundReason =
+  | "BillingError"
+  | "TaxExemptCustomer"
+  | "ItemNotAsAdvertised"
+  | "IncorrectItemReceived"
+  | "CancelledYetShipped"
+  | "ItemNotReceivedByCustomer"
+  | "IncorrectShippingPrice"
+  | "DamagedItem"
+  | "DefectiveItem"
+  | "CustomerChangedMind"
+  | "CustomerReceivedItemLate";
+
+/** `PRODUCT` refunds the item price; `SHIPPING` refunds the shipping charge. */
+export type RefundChargeType = "PRODUCT" | "SHIPPING";
+
+/** The tax that was charged on a refunded charge. */
+export interface RefundTaxInput {
+  /** Defaults to `TAX`, the name Walmart Canada reports on the order's own charge. */
+  taxName?: string;
+  /** Tax to give back, as a POSITIVE number (the SDK negates it). `0` omits the tax block. */
+  amount: number;
+}
+
+/** One charge to give back on a line. */
+export interface RefundChargeInput {
+  chargeType: RefundChargeType;
+  /** Defaults to `ItemPrice` for `PRODUCT` and `Shipping` for `SHIPPING`. */
+  chargeName?: string;
+  /**
+   * Amount to give back, as a POSITIVE number with at most two decimals (the SDK sends it
+   * negative, as Walmart requires). It may not exceed what was charged for the line.
+   */
+  amount: number;
+  tax?: RefundTaxInput;
+}
+
+export interface RefundLineInput {
+  lineNumber: string;
+  reason: RefundReason;
+  /** Free text recorded with the refund. */
+  comments?: string;
+  /** At least one charge. Refund `ItemPrice` with its embedded tax; see `buildFullRefund`. */
+  charges: RefundChargeInput[];
+}
+
+export interface RefundOrderInput {
+  lines: RefundLineInput[];
+  /** ISO 4217 currency of every amount. Defaults to the client market's currency (`ca` -> CAD). */
+  currency?: string;
+}
+
+/**
+ * Walmart accepted the refund (HTTP 200). The response normally still shows `refund: null`
+ * on every line, so a 200 is NOT proof the money moved: read the order back with
+ * `orders.get` and check each line's `refunds` before telling anyone it is done.
+ */
+export interface RefundOrderResult {
+  purchaseOrderId: string;
+  /** HTTP status, `200`. */
+  status: number;
+  /** The order Walmart echoed back, when the body carried one. */
+  order?: WalmartOrder;
+  /** Lines whose echoed order already lists refund charges. Normally empty: see above. */
+  refundedLines: Array<{ lineNumber?: string; refunds: OrderLineRefundCharge[] }>;
+  /** Sum of every amount and tax this call asked Walmart to give back (positive). */
+  requestedTotal: number;
+  currency: string;
+  correlationId: string;
+  raw: unknown;
+}
+
 export interface OrdersApi {
   list(params?: ListOrdersParams, options?: RequestOptions): Promise<OrdersPage>;
   /** Walks every page via `nextCursor`, yielding orders one at a time. */
@@ -599,6 +754,101 @@ export interface OrdersApi {
     input: CancelOrderInput,
     options?: RequestOptions,
   ): Promise<WalmartOrder>;
+  /**
+   * WRITE, MONEY. `POST /v3/orders/{purchaseOrderId}/refund`: gives money back to the buyer.
+   * Irreversible. Sent exactly once and never retried, whatever the failure. When the outcome
+   * is unknown (timeout, dropped connection, caller abort, `5xx`) it throws
+   * `WalmartIndeterminateWriteError`: read the order with `orders.get` and look at each
+   * line's `refunds` BEFORE sending again, or the buyer is refunded twice.
+   */
+  refund(
+    purchaseOrderId: string,
+    input: RefundOrderInput,
+    options?: RequestOptions,
+  ): Promise<RefundOrderResult>;
+  /**
+   * PURE (no request). Builds the `refund` input that gives back one whole line of an order
+   * read with `orders.get`: its `ItemPrice` charge with the embedded tax, plus the
+   * `SHIPPING` charge when the line has one. It refuses a line that already carries a refund
+   * or is cancelled, and ignores the derived echo rows (`ITEM_PRICE_AFTER_DISCOUNT`, `TAX`)
+   * that would double the refund if sent.
+   */
+  buildFullRefund(order: WalmartOrder, lineNumber: string, reason: RefundReason): RefundOrderInput;
+}
+
+// ---------------------------------------------------------------------------
+// Insights (read side)
+// ---------------------------------------------------------------------------
+
+/** Parameters for `insights.listUnpublishedItems`. */
+export interface ListUnpublishedItemsParams {
+  /** `YYYY-MM-DD`. Required by Walmart: without a date range the call answers `400`. */
+  fromDate: string;
+  /** `YYYY-MM-DD`. */
+  toDate?: string;
+  /** Only items unpublished for this reason (e.g. `REASONABLE_PRICE_NOT_SATISFIED`). */
+  unpublishedReasonCode?: string;
+  offerLifecycleStatus?: LifecycleStatus;
+  /** Walmart documents a default of `true` for this filter. Sent only when set. */
+  marketTrending?: boolean;
+  /** Walmart documents a default of `true` for this filter. Sent only when set. */
+  itemsWithInventory?: boolean;
+  /** Page size. Walmart's default is 20; `200` was accepted live. */
+  limit?: number;
+  /** Opaque cursor from a previous page's `nextCursor`. */
+  nextCursor?: string;
+}
+
+/** One unpublished item and why Walmart pulled it. */
+export interface UnpublishedItem {
+  sku: string;
+  itemId?: string;
+  offerId?: string;
+  productId?: string;
+  productName?: string;
+  upc?: string;
+  gtin?: string;
+  price?: MoneyAmount;
+  /** `YYYY-MM-DD`. */
+  unpublishedDate?: string;
+  /**
+   * Reason codes (e.g. `REASONABLE_PRICE_NOT_SATISFIED`). Walmart sends one string
+   * (`unpublishReasons`); a comma-separated string is split into several codes.
+   */
+  reasons: string[];
+  lifecycleStatus?: string;
+  customerRating?: number;
+  pageViews?: number;
+  raw: Record<string, unknown>;
+}
+
+export interface UnpublishedItemsPage {
+  items: UnpublishedItem[];
+  /** Total unpublished items matching the filters, when Walmart reports it. */
+  totalCount?: number;
+  /** Present only when Walmart returned a cursor for a further page. */
+  nextCursor?: string;
+  /**
+   * True when Walmart reports more items than this page holds but sent no cursor to reach
+   * them: raise `limit` (or narrow the date range) rather than assume the list is complete.
+   */
+  truncated: boolean;
+}
+
+export interface InsightsApi {
+  /**
+   * `GET /v3/insights/items/unpublished/items`: why each unpublished item was pulled. The Items
+   * API does not carry this on Walmart Canada.
+   */
+  listUnpublishedItems(
+    params: ListUnpublishedItemsParams,
+    options?: RequestOptions,
+  ): Promise<UnpublishedItemsPage>;
+  /** Walks every page via `nextCursor`, yielding items one at a time. */
+  listAllUnpublishedItems(
+    params: ListUnpublishedItemsParams,
+    options?: RequestOptions,
+  ): AsyncIterableIterator<UnpublishedItem>;
 }
 
 // ---------------------------------------------------------------------------
@@ -618,4 +868,5 @@ export interface WalmartClient {
   readonly catalog: CatalogApi;
   readonly shipping: ShippingApi;
   readonly reports: ReportsApi;
+  readonly insights: InsightsApi;
 }

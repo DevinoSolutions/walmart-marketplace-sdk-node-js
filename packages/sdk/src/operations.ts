@@ -62,6 +62,12 @@ export const OPERATIONS = {
     path: "/v3/settings/shipping/templates/{templateId}",
     access: "read",
   },
+  shippingTemplatesUpdate: {
+    id: "shipping.updateTemplate",
+    method: "PUT",
+    path: "/v3/settings/shipping/templates/{templateId}",
+    access: "write",
+  },
   reportsList: {
     id: "reports.list",
     method: "GET",
@@ -78,6 +84,12 @@ export const OPERATIONS = {
     id: "reports.getDownload",
     method: "GET",
     path: "/v3/reports/downloadReport",
+    access: "read",
+  },
+  insightsUnpublishedItems: {
+    id: "insights.listUnpublishedItems",
+    method: "GET",
+    path: "/v3/insights/items/unpublished/items",
     access: "read",
   },
   inventoryGet: { id: "inventory.get", method: "GET", path: "/v3/inventory", access: "read" },
@@ -111,6 +123,12 @@ export const OPERATIONS = {
     id: "orders.cancel",
     method: "POST",
     path: "/v3/orders/{purchaseOrderId}/cancel",
+    access: "write",
+  },
+  ordersRefund: {
+    id: "orders.refund",
+    method: "POST",
+    path: "/v3/orders/{purchaseOrderId}/refund",
     access: "write",
   },
 } as const satisfies Record<string, OperationSpec>;

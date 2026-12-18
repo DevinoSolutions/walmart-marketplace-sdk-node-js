@@ -1,0 +1,135 @@
+import { z } from "zod";
+import type {
+  InsightsApi,
+  ListUnpublishedItemsParams,
+  RequestOptions,
+  UnpublishedItem,
+  UnpublishedItemsPage,
+} from "../types.js";
+import { OPERATIONS } from "../operations.js";
+import { applyCursor, type RequestSpec, type WalmartHttpClient } from "../client/http.js";
+import { parseInput } from "../schemas/validate.js";
+import { asList, asNumber, asRecord, asString, getField } from "../schemas/wire.js";
+
+const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "must be a YYYY-MM-DD date");
+
+const paramsSchema = z.looseObject({
+  fromDate: isoDay,
+  toDate: isoDay.optional(),
+  unpublishedReasonCode: z.string().min(1).optional(),
+  offerLifecycleStatus: z.enum(["ACTIVE", "ARCHIVED", "RETIRED"]).optional(),
+  marketTrending: z.boolean().optional(),
+  itemsWithInventory: z.boolean().optional(),
+  limit: z.number().int().min(1).optional(),
+  nextCursor: z.string().min(1).optional(),
+});
+
+/** Splits Walmart's reason string; a comma-separated value is read as several codes. */
+function splitReasons(value: string | undefined): string[] {
+  if (value === undefined) return [];
+  return value
+    .split(",")
+    .map((code) => code.trim())
+    .filter((code) => code !== "");
+}
+
+function parseItem(entry: Record<string, unknown>): UnpublishedItem | undefined {
+  const sku = asString(entry.sku);
+  if (sku === undefined) return undefined;
+  const price = getField(entry, "price");
+  return {
+    sku,
+    itemId: asString(entry.itemId),
+    offerId: asString(entry.offerId),
+    productId: asString(entry.productId),
+    productName: asString(entry.productName),
+    upc: asString(entry.upc),
+    gtin: asString(entry.gtin),
+    price:
+      price === undefined || price === null
+        ? undefined
+        : {
+            currency: asString(getField(price, "currency")),
+            amount: asNumber(getField(price, "amount")),
+          },
+    unpublishedDate: asString(entry.unpublishedDate),
+    // Live (2026-12-05) the field is `unpublishReasons`; the reference page names it
+    // `unpublishedReasonCode`. Read both.
+    reasons: splitReasons(
+      asString(entry.unpublishReasons) ?? asString(entry.unpublishedReasonCode),
+    ),
+    lifecycleStatus: asString(entry.lifecycleStatus),
+    customerRating: asNumber(entry.customerRating),
+    pageViews: asNumber(entry.pageViews),
+    raw: entry,
+  };
+}
+
+/** Reads `{ payload: [...] }` (observed live) or `{ items: [...] }` (the reference's example). */
+function parsePage(json: unknown): UnpublishedItemsPage {
+  const root = asRecord(json);
+  const meta = asRecord(root.meta);
+  const items = asList(root.payload ?? root.items).flatMap((entry) => {
+    const item = parseItem(entry);
+    return item === undefined ? [] : [item];
+  });
+  const totalCount = asNumber(root.totalCount ?? meta.totalCount);
+  const cursor = asString(root.nextCursor ?? meta.nextCursor);
+  const nextCursor = cursor === undefined || cursor === "" ? undefined : cursor;
+  return {
+    items,
+    totalCount,
+    nextCursor,
+    truncated: nextCursor === undefined && totalCount !== undefined && items.length < totalCount,
+  };
+}
+
+export class InsightsApiImpl implements InsightsApi {
+  readonly #http: WalmartHttpClient;
+
+  constructor(http: WalmartHttpClient) {
+    this.#http = http;
+  }
+
+  async listUnpublishedItems(
+    params: ListUnpublishedItemsParams,
+    options: RequestOptions = {},
+  ): Promise<UnpublishedItemsPage> {
+    const p = parseInput(paramsSchema, params, "insights.listUnpublishedItems parameters");
+    let spec: RequestSpec = {
+      operation: OPERATIONS.insightsUnpublishedItems,
+      query: {
+        fromDate: p.fromDate,
+        toDate: p.toDate,
+        unpublishedReasonCode: p.unpublishedReasonCode,
+        offerLifecycleStatus: p.offerLifecycleStatus,
+        marketTrending: p.marketTrending,
+        itemsWithInventory: p.itemsWithInventory,
+        limit: p.limit,
+      },
+    };
+    if (p.nextCursor !== undefined) spec = applyCursor(spec, p.nextCursor);
+    const result = await this.#http.request(spec, options);
+    return parsePage(result.json);
+  }
+
+  async *listAllUnpublishedItems(
+    params: ListUnpublishedItemsParams,
+    options: RequestOptions = {},
+  ): AsyncIterableIterator<UnpublishedItem> {
+    const seen = new Set<string>();
+    let cursor = params.nextCursor;
+    for (;;) {
+      const page: UnpublishedItemsPage = await this.listUnpublishedItems(
+        { ...params, nextCursor: cursor },
+        options,
+      );
+      yield* page.items;
+      const next = page.nextCursor;
+      // No cursor, an empty page or a cursor already used all mean "nothing further to fetch".
+      if (next === undefined || page.items.length === 0 || seen.has(next)) return;
+      seen.add(next);
+      cursor = next;
+    }
+  }
+}

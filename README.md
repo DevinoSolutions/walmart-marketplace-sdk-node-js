@@ -37,14 +37,16 @@ constructing a client per request throws that cache away and doubles your reques
 
 ## What it covers
 
-| Module      | Methods                                                              |
-| ----------- | -------------------------------------------------------------------- |
-| `auth`      | `getAccessToken` (cached, auto-refreshed)                            |
-| `items`     | `list`, `listAll`, `get`                                             |
-| `feeds`     | `submit` (write), `getStatus`                                        |
-| `inventory` | `get`, `update` (write)                                              |
-| `price`     | `update` (write)                                                     |
-| `orders`    | `list`, `listAll`, `get`, `acknowledge` / `ship` / `cancel` (writes) |
+| Module      | Methods                                                                                            |
+| ----------- | -------------------------------------------------------------------------------------------------- |
+| `auth`      | `getAccessToken` (cached, auto-refreshed)                                                          |
+| `items`     | `list`, `listAll`, `get`                                                                           |
+| `feeds`     | `submit` (write), `getStatus`                                                                      |
+| `inventory` | `get`, `update` (write)                                                                            |
+| `price`     | `update` (write)                                                                                   |
+| `orders`    | `list`, `listAll`, `get`, `acknowledge` / `ship` / `cancel` / `refund` (writes), `buildFullRefund` |
+| `shipping`  | `listTemplates`, `getTemplate`, `updateTemplate` (write)                                           |
+| `insights`  | `listUnpublishedItems`, `listAllUnpublishedItems`                                                  |
 
 The full surface, including every exported type and constant, is documented in
 [`docs/research/sdk-public-api.md`](https://github.com/DevinoSolutions/walmart-marketplace-sdk-node-js/blob/main/docs/research/sdk-public-api.md). The wire shapes, and
@@ -96,6 +98,32 @@ entry in `result.ingestionErrors` (e.g. `PDR-0016`) instead of applying the pric
 Feed processing is asynchronous, and `feedStatus: "PROCESSED"` means _finished_, not
 _successful_ — a feed with `itemsFailed > 0` still reports `PROCESSED`. Always read
 `status.itemDetails[].ingestionStatus`.
+
+## Refunds and shipping templates
+
+`orders.refund` and `shipping.updateTemplate` change money and delivery promises, so they are sent
+once, never retried, and an unknown outcome is its own error:
+
+```ts
+import { WalmartIndeterminateWriteError } from "@joinmarka/walmart";
+
+const order = await client.orders.get(poId);
+const input = client.orders.buildFullRefund(order, "1", "ItemNotReceivedByCustomer");
+try {
+  await client.orders.refund(poId, input);
+} catch (err) {
+  if (err instanceof WalmartIndeterminateWriteError) {
+    // The refund may or may not have gone through. err.guidance says what to do: read the
+    // order with orders.get and look at each line's `refunds` BEFORE sending again.
+  }
+}
+// Walmart's answer to the refund still shows `refund: null`; proof is a later orders.get.
+```
+
+`shipping.updateTemplate` takes the template as read:
+`shippingTemplateToUpdateInput(await client.shipping.getTemplate(id))`, edited. It follows
+Walmart's reference but has not been seen to succeed against Canada (contracts §13).
+`insights.listUnpublishedItems({ fromDate })` returns why items are unpublished.
 
 ## Errors and retries
 
@@ -169,7 +197,7 @@ it appears anywhere in the working tree.
 ```bash
 npm install
 npm run build
-npm test                 # 93 mocked tests, no credentials needed
+npm test                 # mocked tests, no credentials needed
 npm run typecheck && npm run lint && npm run format:check
 npm run check:secrets && npm run check:live-readonly
 npm run check:deadcode && npm run verify:exports && npm run docs:api
@@ -178,7 +206,8 @@ npm run check:deadcode && npm run verify:exports && npm run docs:api
 The live suite in `packages/sdk/test/live/` hits a real seller account and is **read-only by
 policy and by gate**: `npm run check:live-readonly` loads the operation table from
 `packages/sdk/src/operations.ts`, derives every `access: "write"` operation, and fails the
-build if one is referenced there. It also fails if the directory is empty, so the guard cannot
+build if one is referenced there (that includes `orders.refund` and
+`shipping.updateTemplate`). It also fails if the directory is empty, so the guard cannot
 pass vacuously. Run the suite with:
 
 ```bash

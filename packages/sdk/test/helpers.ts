@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createWalmartClient } from "../src/index.js";
 import type { WalmartClient, WalmartClientConfig } from "../src/types.js";
 import { createMockFetch, type MockRoute, type RecordedCall } from "../src/testing/index.js";
@@ -113,3 +114,41 @@ export const SAMPLE_ORDER = {
     ],
   },
 };
+
+/** Reads a scrubbed JSON fixture from `test/fixtures/`. */
+export function loadFixture<T = unknown>(name: string): T {
+  return JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8")) as T;
+}
+
+/**
+ * A client whose `fetch` serves the token call normally but, for any other request whose path
+ * contains `hangPath`, never answers until the request's own signal aborts (the SDK timeout, or
+ * a caller abort). `hits` counts how many times that path was dispatched.
+ */
+export function createHangingHarness(
+  hangPath: string,
+  config: Partial<WalmartClientConfig> = {},
+): { client: WalmartClient; hits: () => number } {
+  const { fetch: base } = createMockFetch([tokenRoute()]);
+  let hits = 0;
+  const hanging: typeof globalThis.fetch = (input, init) => {
+    const url = new URL(
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    );
+    if (!url.pathname.includes(hangPath)) return base(input, init);
+    hits += 1;
+    return new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      if (signal?.aborted) reject(signal.reason);
+      signal?.addEventListener("abort", () => reject(signal.reason));
+    });
+  };
+  const client = createWalmartClient({
+    clientId: TEST_CLIENT_ID,
+    clientSecret: TEST_CLIENT_SECRET,
+    market: "ca",
+    fetch: hanging,
+    ...config,
+  });
+  return { client, hits: () => hits };
+}

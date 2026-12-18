@@ -26,9 +26,23 @@ describe("operation table", () => {
       "inventory.update",
       "orders.acknowledge",
       "orders.cancel",
+      "orders.refund",
       "orders.ship",
       "price.update",
+      "shipping.updateTemplate",
     ]);
+  });
+
+  it("classifies the insights read as a read", () => {
+    expect(OPERATIONS.insightsUnpublishedItems.access).toBe("read");
+    expect(OPERATIONS.insightsUnpublishedItems.method).toBe("GET");
+  });
+
+  it("classifies the refund and template update as writes", () => {
+    expect(OPERATIONS.ordersRefund).toMatchObject({ method: "POST", access: "write" });
+    expect(OPERATIONS.shippingTemplatesUpdate).toMatchObject({ method: "PUT", access: "write" });
+    // Same path as the template read, different verb: the verb alone must not decide safety.
+    expect(OPERATIONS.shippingTemplatesUpdate.path).toBe(OPERATIONS.shippingTemplatesGet.path);
   });
 
   it("classifies the token call as a read despite being a POST", () => {
