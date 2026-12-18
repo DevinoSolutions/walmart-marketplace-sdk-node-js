@@ -146,7 +146,7 @@ export class WalmartHttpClient {
           },
         );
       }
-      if (err instanceof WalmartApiError && err.status >= 500) {
+      if (err instanceof WalmartApiError && (err.status >= 500 || err.status === 408)) {
         throw new WalmartIndeterminateWriteError(
           `Walmart answered HTTP ${err.status} to ${ctx.operation}, so the write may or may not have been applied. ${ctx.guidance}`,
           {
@@ -160,6 +160,19 @@ export class WalmartHttpClient {
             guidance: ctx.guidance,
           },
         );
+      }
+      // A definite refusal (4xx). It stays a WalmartApiError, but a money-moving write must never
+      // advertise `retryable: true`: a 429 resend without a read-back is how a refund is paid twice.
+      if (err instanceof WalmartApiError && err.retryable) {
+        throw new WalmartApiError(`${err.message} Do not resend blindly. ${ctx.guidance}`, {
+          status: err.status,
+          upstreamCode: err.upstreamCode,
+          body: err.body,
+          errors: err.errors,
+          retryable: false,
+          correlationId: err.correlationId,
+          cause: err,
+        });
       }
       throw err;
     }

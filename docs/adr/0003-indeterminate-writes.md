@@ -43,9 +43,20 @@ The error is a **separate class, not a flag on `WalmartApiError`**, so a caller'
 accident. The 5xx gets the same treatment as a dropped connection because from the caller's side
 they are the same fact: the outcome is unknown.
 
-`429` stays an ordinary `WalmartApiError` with `retryable: true`. Walmart throttles at the
-gateway before the service sees the call, so a `429` is a definite refusal. This is an
-**assumption** (contracts §13); the SDK still never retries it itself.
+A `429` is a definite refusal (Walmart throttles at the gateway before the service sees the
+call; an **assumption**, contracts §13), so it stays a `WalmartApiError`. But no error thrown by
+a money-moving write may advertise `retryable: true`, because a caller's generic retry loop is
+how a refund is paid twice. `requestWrite` therefore rethrows a `429` with `retryable: false`
+and a message that says not to resend blindly and names the read to do first. `408` is treated
+like a `5xx` (the server gave up waiting: unknown outcome). Reads keep `retryable: true`.
+
+Redirects are never followed on any request (`redirect: "error"`): a `307`/`308` would replay
+the write body at another URL and every redirect would carry `WM_SEC.ACCESS_TOKEN` along. A
+refused redirect is a transport failure, so on a write it is an indeterminate outcome.
+
+`orders.refund` also binds its input to its order (`purchaseOrderId`) and refuses amounts that
+are not a whole number of cents, above `maxAmount`, or (given the order) above what was
+charged; see contracts §13.
 
 ## Consequences
 
@@ -55,6 +66,9 @@ gateway before the service sees the call, so a `429` is a definite refusal. This
   the order or template, compare, and only then decide to send again. A refund the caller
   resends after a read-back that shows a refunded line is a bug in the caller, and the
   `buildFullRefund` helper refuses a line that already carries a refund to make that harder.
+- Follow-up, deliberately not done here: the existing writes (`orders.ship`, `cancel`,
+  `acknowledge`, `feeds.submit`, `inventory.update`, `price.update`) still return plain errors
+  with `retryable: true` on `429`/`5xx`.
 - Other writes (`feeds.submit`, `inventory.update`, `price.update`, order acknowledge, ship and
   cancel) keep their current error behaviour. Moving them onto `requestWrite` is a separate,
   behaviour-changing decision, not done here.

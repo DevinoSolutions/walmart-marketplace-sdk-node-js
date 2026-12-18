@@ -10,6 +10,7 @@ import type {
   RefundOrderInput,
   RefundOrderResult,
   RefundReason,
+  RefundRequestOptions,
   RequestOptions,
   ShipOrderInput,
   WalmartMarket,
@@ -54,9 +55,14 @@ const CURRENCY_BY_MARKET: Record<WalmartMarket, string> = {
 const DEFAULT_CHARGE_NAME = { PRODUCT: "ItemPrice", SHIPPING: "Shipping" } as const;
 const DEFAULT_TAX_NAME = "TAX";
 
-/** Money in minor units, or `undefined` when the number has more than two decimals. */
+/**
+ * Money in minor units, or `undefined` when the number is not finite, has more than two
+ * decimals, or is non-zero but smaller than one cent (which would silently round to 0).
+ */
 function toCents(value: number): number | undefined {
+  if (!Number.isFinite(value)) return undefined;
   const cents = Math.round(value * 100);
+  if (value !== 0 && cents === 0) return undefined;
   return Math.abs(value * 100 - cents) < 1e-6 ? cents : undefined;
 }
 
@@ -66,16 +72,31 @@ const fromCents = (cents: number): number => Number((cents / 100).toFixed(2));
 const refundChargeSchema = z.looseObject({
   chargeType: z.enum(["PRODUCT", "SHIPPING"]),
   chargeName: z.string().min(1).optional(),
-  amount: z.number().positive().refine(twoDecimals, "amount must have at most two decimals"),
+  amount: z
+    .number()
+    .positive()
+    .refine(twoDecimals, "amount must be at least one cent with at most two decimals"),
   tax: z
     .looseObject({
       taxName: z.string().min(1).optional(),
-      amount: z.number().min(0).refine(twoDecimals, "tax amount must have at most two decimals"),
+      amount: z
+        .number()
+        .min(0)
+        .refine(twoDecimals, "tax amount must be 0 or at least one cent with at most two decimals"),
     })
     .optional(),
 });
 
+const refundOptionsSchema = z.object({
+  maxAmount: z
+    .number()
+    .positive()
+    .refine(twoDecimals, "maxAmount must be at least one cent with at most two decimals")
+    .optional(),
+});
+
 const refundSchema = z.looseObject({
+  purchaseOrderId: z.string().min(1).optional(),
   currency: z
     .string()
     .regex(/^[A-Z]{3}$/, "currency must be an upper-case ISO 4217 code")
@@ -212,7 +233,43 @@ function buildFullRefundInput(
     return fail("lineNumber", `line "${lineNumber}" is cancelled or refunded`);
   }
 
-  const charges: RefundChargeInput[] = [];
+  const primary = primaryCharges(line);
+  if (primary === undefined)
+    return fail("lineNumber", `a charge on line "${lineNumber}" has no usable amount`);
+  const charges: RefundChargeInput[] = primary.charges.map((c) => ({
+    chargeType: c.chargeType,
+    chargeName: c.chargeName,
+    amount: fromCents(c.cents),
+    ...(c.taxCents > 0 ? { tax: { taxName: c.taxName, amount: fromCents(c.taxCents) } } : {}),
+  }));
+  if (!charges.some((c) => c.chargeType === "PRODUCT")) {
+    return fail("lineNumber", `line "${lineNumber}" has no ItemPrice charge to refund`);
+  }
+  return {
+    // Bound to this order so refund() can refuse to post it to a different one.
+    purchaseOrderId: order.purchaseOrderId,
+    ...(primary.currency === undefined ? {} : { currency: primary.currency }),
+    lines: [{ lineNumber, reason, charges }],
+  };
+}
+
+/** One refundable charge of an order line, in minor units. */
+interface PrimaryCharge {
+  chargeType: "PRODUCT" | "SHIPPING";
+  chargeName?: string;
+  cents: number;
+  taxCents: number;
+  taxName?: string;
+}
+
+/**
+ * The two charges of a line that can be refunded (`PRODUCT/ItemPrice` with its embedded tax,
+ * and `SHIPPING`). `undefined` when one of them has no readable amount.
+ */
+function primaryCharges(
+  line: OrderLine,
+): { charges: PrimaryCharge[]; currency?: string } | undefined {
+  const charges: PrimaryCharge[] = [];
   let currency: string | undefined;
   for (const charge of asList(getField(line.raw, "charges"), "charge")) {
     if (charge.isDiscount === true) continue;
@@ -222,7 +279,7 @@ function buildFullRefundInput(
     if (!primary || (type !== "PRODUCT" && type !== "SHIPPING")) continue;
     const money = getField(charge, "chargeAmount");
     const cents = toCents(asNumber(getField(money, "amount")) ?? Number.NaN);
-    if (cents === undefined) return fail("lineNumber", `a ${type} charge has no usable amount`);
+    if (cents === undefined) return undefined;
     if (cents <= 0) continue;
     currency ??= asString(getField(money, "currency"));
     const tax = getField(charge, "tax");
@@ -230,19 +287,94 @@ function buildFullRefundInput(
     charges.push({
       chargeType: type,
       chargeName: name,
-      amount: fromCents(cents),
-      ...(taxCents > 0
-        ? { tax: { taxName: asString(getField(tax, "taxName")), amount: fromCents(taxCents) } }
-        : {}),
+      cents,
+      taxCents,
+      taxName: asString(getField(tax, "taxName")),
     });
   }
-  if (!charges.some((c) => c.chargeType === "PRODUCT")) {
-    return fail("lineNumber", `line "${lineNumber}" has no ItemPrice charge to refund`);
+  return { charges, currency };
+}
+
+const refuseRefund = (path: string, message: string): never => {
+  throw new WalmartValidationError(`Invalid orders.refund input: ${message}`, [{ path, message }]);
+};
+
+/**
+ * Checks a refund against the order it claims to refund: same purchase order, existing lines,
+ * and no charge refunded above what was charged (counting refunds the line already carries).
+ * Throws before anything is sent.
+ */
+function verifyRefundAgainstOrder(
+  order: WalmartOrder,
+  purchaseOrderId: string,
+  currency: string,
+  lines: ReadonlyArray<{
+    lineNumber: string;
+    charges: ReadonlyArray<{
+      chargeType: "PRODUCT" | "SHIPPING";
+      amount: number;
+      tax?: { amount: number };
+    }>;
+  }>,
+): void {
+  if (order.purchaseOrderId !== purchaseOrderId) {
+    refuseRefund(
+      "options.order",
+      `the order passed is ${order.purchaseOrderId}, not ${purchaseOrderId}`,
+    );
   }
-  return {
-    ...(currency === undefined ? {} : { currency }),
-    lines: [{ lineNumber, reason, charges }],
-  };
+  for (const input of lines) {
+    const line = order.orderLines.find((candidate) => candidate.lineNumber === input.lineNumber);
+    if (line === undefined) {
+      return refuseRefund("lines", `order ${purchaseOrderId} has no line "${input.lineNumber}"`);
+    }
+    const primary = primaryCharges(line);
+    if (primary === undefined) {
+      return refuseRefund("lines", `line "${input.lineNumber}" has an unreadable charge`);
+    }
+    if (primary.currency !== undefined && primary.currency !== currency) {
+      refuseRefund(
+        "currency",
+        `line "${input.lineNumber}" was charged in ${primary.currency}, not ${currency}`,
+      );
+    }
+    let requestedTotal = 0;
+    for (const type of ["PRODUCT", "SHIPPING"] as const) {
+      const wanted = input.charges.filter((c) => c.chargeType === type);
+      if (wanted.length === 0) continue;
+      const charged = primary.charges.find((c) => c.chargeType === type);
+      if (charged === undefined) {
+        return refuseRefund("lines", `line "${input.lineNumber}" has no ${type} charge to refund`);
+      }
+      const amount = wanted.reduce((sum, c) => sum + (toCents(c.amount) ?? 0), 0);
+      const tax = wanted.reduce((sum, c) => sum + (toCents(c.tax?.amount ?? 0) ?? 0), 0);
+      if (amount > charged.cents) {
+        refuseRefund(
+          "lines",
+          `line "${input.lineNumber}" ${type} refund ${fromCents(amount)} exceeds the ${fromCents(charged.cents)} charged`,
+        );
+      }
+      if (tax > charged.taxCents) {
+        refuseRefund(
+          "lines",
+          `line "${input.lineNumber}" ${type} tax refund ${fromCents(tax)} exceeds the ${fromCents(charged.taxCents)} tax charged`,
+        );
+      }
+      requestedTotal += amount + tax;
+    }
+    const chargedTotal = primary.charges.reduce((sum, c) => sum + c.cents + c.taxCents, 0);
+    const alreadyRefunded = line.refunds.reduce(
+      (sum, r) =>
+        sum + Math.abs(toCents(r.amount ?? 0) ?? 0) + Math.abs(toCents(r.taxAmount ?? 0) ?? 0),
+      0,
+    );
+    if (requestedTotal + alreadyRefunded > chargedTotal) {
+      refuseRefund(
+        "lines",
+        `line "${input.lineNumber}" would be refunded ${fromCents(requestedTotal + alreadyRefunded)} in total (${fromCents(alreadyRefunded)} already refunded) against ${fromCents(chargedTotal)} charged`,
+      );
+    }
+  }
 }
 
 /** Maps one wire order onto {@link WalmartOrder}. */
@@ -459,11 +591,27 @@ export class OrdersApiImpl implements OrdersApi {
   async refund(
     purchaseOrderId: string,
     input: RefundOrderInput,
-    options: RequestOptions = {},
+    options: RefundRequestOptions = {},
   ): Promise<RefundOrderResult> {
     const id = parseInput(z.string().min(1), purchaseOrderId, "orders.refund purchaseOrderId");
     const p = parseInput(refundSchema, input, "orders.refund input");
+    const { maxAmount } = parseInput(
+      refundOptionsSchema,
+      { maxAmount: options.maxAmount },
+      "orders.refund options",
+    );
+    // Only the transport options travel on; the rails above are consumed here.
+    const requestOptions: RequestOptions = { signal: options.signal, timeoutMs: options.timeoutMs };
+    if (p.purchaseOrderId !== undefined && p.purchaseOrderId !== id) {
+      refuseRefund(
+        "purchaseOrderId",
+        `the input was built for order ${p.purchaseOrderId} but is being sent to ${id}`,
+      );
+    }
     const currency = p.currency ?? CURRENCY_BY_MARKET[this.#config.market];
+    if (options.order !== undefined) {
+      verifyRefundAgainstOrder(options.order, id, currency, p.lines);
+    }
     const money = (cents: number): { currency: string; amount: number } => ({
       currency,
       amount: -fromCents(cents),
@@ -504,12 +652,18 @@ export class OrdersApiImpl implements OrdersApi {
         ],
       },
     }));
+    if (maxAmount !== undefined && totalCents > (toCents(maxAmount) ?? 0)) {
+      refuseRefund(
+        "maxAmount",
+        `the refund totals ${fromCents(totalCents)} (amounts plus tax), above the maxAmount of ${maxAmount}`,
+      );
+    }
     const body = {
       orderRefund: { purchaseOrderId: id, orderLines: { orderLine } },
     };
     const result = await this.#http.requestWrite(
       { operation: OPERATIONS.ordersRefund, pathParams: { purchaseOrderId: id }, json: body },
-      options,
+      requestOptions,
       { operation: OPERATIONS.ordersRefund.id, target: id, guidance: REFUND_GUIDANCE },
     );
     // A 2xx means Walmart took the refund; never turn an unreadable echo into a failure, or the

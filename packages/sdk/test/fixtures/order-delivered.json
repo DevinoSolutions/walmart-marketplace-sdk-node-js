@@ -3,11 +3,11 @@
     "purchaseOrderId": "PO-FIXTURE-1",
     "customerOrderId": "CO-FIXTURE-1",
     "customerEmailId": "buyer@example.invalid",
-    "orderDate": 1793794844658,
+    "orderDate": 946684800000,
     "shippingInfo": {
       "phone": "0000000000",
-      "estimatedDeliveryDate": 1793995200000,
-      "estimatedShipDate": 1793862000000,
+      "estimatedDeliveryDate": 946944000000,
+      "estimatedShipDate": 946771200000,
       "methodCode": "Standard",
       "postalAddress": {
         "name": "Test Buyer",
@@ -72,7 +72,7 @@
             ]
           },
           "orderLineQuantity": { "unitOfMeasurement": "EACH", "amount": "1" },
-          "statusDate": 1793989925000,
+          "statusDate": 946857600000,
           "orderLineStatuses": {
             "orderLineStatus": [
               {
@@ -81,7 +81,7 @@
                 "statusQuantity": { "unitOfMeasurement": "EACH", "amount": "1" },
                 "cancellationReason": null,
                 "trackingInfo": {
-                  "shipDateTime": 1793798096000,
+                  "shipDateTime": 946688400000,
                   "carrierName": { "otherCarrier": null, "carrier": "CPC" },
                   "methodCode": "Standard",
                   "carrierMethodCode": null,
@@ -89,7 +89,7 @@
                   "trackingURL": "https://example.invalid/track/TRACK-FIXTURE-1",
                   "packageStatus": "Delivered",
                   "shipmentNo": "SHIPMENT-FIXTURE-1",
-                  "actualDeliveryDateTime": 1793989925000
+                  "actualDeliveryDateTime": 946857600000
                 },
                 "returnCenterAddress": null,
                 "sellerOrderId": null

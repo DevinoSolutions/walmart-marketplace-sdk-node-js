@@ -694,7 +694,9 @@ export interface RefundChargeInput {
   chargeName?: string;
   /**
    * Amount to give back, as a POSITIVE number with at most two decimals (the SDK sends it
-   * negative, as Walmart requires). It may not exceed what was charged for the line.
+   * negative, as Walmart requires), and at least one cent. It may not exceed what was charged
+   * for the line; the SDK checks that when you pass the order read with `orders.get` as
+   * {@link RefundRequestOptions.order}.
    */
   amount: number;
   tax?: RefundTaxInput;
@@ -710,6 +712,13 @@ export interface RefundLineInput {
 }
 
 export interface RefundOrderInput {
+  /**
+   * The purchase order these amounts were built for. `orders.buildFullRefund` always sets it,
+   * and `orders.refund` refuses to send when it differs from the order id being refunded, so
+   * one order's amounts can never be posted to another. A hand-built input may leave it out,
+   * which skips that check.
+   */
+  purchaseOrderId?: string;
   lines: RefundLineInput[];
   /** ISO 4217 currency of every amount. Defaults to the client market's currency (`ca` -> CAD). */
   currency?: string;
@@ -720,6 +729,21 @@ export interface RefundOrderInput {
  * on every line, so a 200 is NOT proof the money moved: read the order back with
  * `orders.get` and check each line's `refunds` before telling anyone it is done.
  */
+/** Safety rails for `orders.refund`, on top of the usual per-request options. */
+export interface RefundRequestOptions extends RequestOptions {
+  /**
+   * Hard ceiling, in the order currency, on the total (amounts plus tax) this call may give
+   * back. A larger request throws `WalmartValidationError` before anything is sent.
+   */
+  maxAmount?: number;
+  /**
+   * The order as read with `orders.get`. When given, `orders.refund` verifies it is the same
+   * purchase order, that every refunded line exists, and that no charge (amount or tax, plus
+   * anything already refunded on the line) exceeds what was charged. Nothing is sent otherwise.
+   */
+  order?: WalmartOrder;
+}
+
 export interface RefundOrderResult {
   purchaseOrderId: string;
   /** HTTP status, `200`. */
@@ -759,12 +783,13 @@ export interface OrdersApi {
    * Irreversible. Sent exactly once and never retried, whatever the failure. When the outcome
    * is unknown (timeout, dropped connection, caller abort, `5xx`) it throws
    * `WalmartIndeterminateWriteError`: read the order with `orders.get` and look at each
-   * line's `refunds` BEFORE sending again, or the buyer is refunded twice.
+   * line's `refunds` BEFORE sending again, or the buyer is refunded twice. No error it throws
+   * ever has `retryable: true`.
    */
   refund(
     purchaseOrderId: string,
     input: RefundOrderInput,
-    options?: RequestOptions,
+    options?: RefundRequestOptions,
   ): Promise<RefundOrderResult>;
   /**
    * PURE (no request). Builds the `refund` input that gives back one whole line of an order
@@ -835,6 +860,19 @@ export interface UnpublishedItemsPage {
   truncated: boolean;
 }
 
+/** Everything `insights.collectUnpublishedItems` gathered. */
+export interface UnpublishedItemsResult {
+  items: UnpublishedItem[];
+  /** Total Walmart reported for the filters, when it reported one. */
+  totalCount?: number;
+  /**
+   * True when the list is known to be incomplete: Walmart counted more items than were
+   * gathered, or the walk had to stop on an empty page or a repeated cursor while Walmart was
+   * still offering one. Narrow the date range or filter by reason, then collect again.
+   */
+  truncated: boolean;
+}
+
 export interface InsightsApi {
   /**
    * `GET /v3/insights/items/unpublished/items`: why each unpublished item was pulled. The Items
@@ -844,11 +882,24 @@ export interface InsightsApi {
     params: ListUnpublishedItemsParams,
     options?: RequestOptions,
   ): Promise<UnpublishedItemsPage>;
-  /** Walks every page via `nextCursor`, yielding items one at a time. */
+  /**
+   * Walks every page via `nextCursor`, yielding items one at a time. If a page fails it throws
+   * `WalmartPartialResultError` carrying the items gathered so far and the cursor to resume
+   * from. It cannot report `truncated` (an iterator has no result slot); use
+   * {@link InsightsApi.collectUnpublishedItems} when completeness matters.
+   */
   listAllUnpublishedItems(
     params: ListUnpublishedItemsParams,
     options?: RequestOptions,
   ): AsyncIterableIterator<UnpublishedItem>;
+  /**
+   * Walks every page and returns the whole list with its `truncated` flag. A failure part-way
+   * throws `WalmartPartialResultError` with the items so far and `resumeCursor`.
+   */
+  collectUnpublishedItems(
+    params: ListUnpublishedItemsParams,
+    options?: RequestOptions,
+  ): Promise<UnpublishedItemsResult>;
 }
 
 // ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@
     "purchaseOrderId": "PO-FIXTURE-1",
     "customerOrderId": "CO-FIXTURE-1",
     "customerEmailId": "buyer@example.invalid",
-    "orderDate": 1793794844658,
+    "orderDate": 946684800000,
     "shippingInfo": {
       "phone": "0000000000",
       "methodCode": "Standard",
@@ -42,7 +42,7 @@
             ]
           },
           "orderLineQuantity": { "unitOfMeasurement": "EACH", "amount": "1" },
-          "statusDate": 1793989925000,
+          "statusDate": 946857600000,
           "orderLineStatuses": {
             "orderLineStatus": [
               {

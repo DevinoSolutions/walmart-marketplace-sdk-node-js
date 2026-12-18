@@ -5,7 +5,13 @@ import type {
   RequestOptions,
   UnpublishedItem,
   UnpublishedItemsPage,
+  UnpublishedItemsResult,
 } from "../types.js";
+import {
+  WalmartError,
+  WalmartPartialResultError,
+  WalmartValidationError,
+} from "../errors/index.js";
 import { OPERATIONS } from "../operations.js";
 import { applyCursor, type RequestSpec, type WalmartHttpClient } from "../client/http.js";
 import { parseInput } from "../schemas/validate.js";
@@ -117,19 +123,84 @@ export class InsightsApiImpl implements InsightsApi {
     params: ListUnpublishedItemsParams,
     options: RequestOptions = {},
   ): AsyncIterableIterator<UnpublishedItem> {
+    const gathered: UnpublishedItem[] = [];
     const seen = new Set<string>();
     let cursor = params.nextCursor;
     for (;;) {
-      const page: UnpublishedItemsPage = await this.listUnpublishedItems(
-        { ...params, nextCursor: cursor },
-        options,
-      );
+      const page = await this.#fetchPage(params, cursor, options, gathered);
+      gathered.push(...page.items);
       yield* page.items;
-      const next = page.nextCursor;
-      // No cursor, an empty page or a cursor already used all mean "nothing further to fetch".
-      if (next === undefined || page.items.length === 0 || seen.has(next)) return;
-      seen.add(next);
+      const next = continuation(page, seen);
+      if (next === undefined) return;
       cursor = next;
     }
   }
+
+  async collectUnpublishedItems(
+    params: ListUnpublishedItemsParams,
+    options: RequestOptions = {},
+  ): Promise<UnpublishedItemsResult> {
+    const items: UnpublishedItem[] = [];
+    const seen = new Set<string>();
+    let cursor = params.nextCursor;
+    let totalCount: number | undefined;
+    let stoppedEarly = false;
+    for (;;) {
+      const page = await this.#fetchPage(params, cursor, options, items);
+      items.push(...page.items);
+      totalCount = page.totalCount ?? totalCount;
+      const next = continuation(page, seen);
+      if (next === undefined) {
+        // A cursor was on offer but the walk refused it (empty page or a repeat).
+        stoppedEarly = page.nextCursor !== undefined;
+        break;
+      }
+      cursor = next;
+    }
+    return {
+      items,
+      totalCount,
+      truncated: stoppedEarly || (totalCount !== undefined && items.length < totalCount),
+    };
+  }
+
+  /** One page, with a Walmart failure turned into a resumable {@link WalmartPartialResultError}. */
+  async #fetchPage(
+    params: ListUnpublishedItemsParams,
+    cursor: string | undefined,
+    options: RequestOptions,
+    gathered: readonly UnpublishedItem[],
+  ): Promise<UnpublishedItemsPage> {
+    try {
+      return await this.listUnpublishedItems({ ...params, nextCursor: cursor }, options);
+    } catch (err) {
+      const resumable =
+        err instanceof WalmartError &&
+        !(err instanceof WalmartValidationError) &&
+        (gathered.length > 0 || cursor !== undefined);
+      if (!resumable) throw err;
+      throw new WalmartPartialResultError<UnpublishedItem>(
+        `Reading unpublished items failed after ${gathered.length} item(s); resume from ` +
+          `resumeCursor (the failure is in cause). ${err.message}`,
+        {
+          items: [...gathered],
+          resumeCursor: cursor,
+          truncated: true,
+          cause: err,
+          correlationId: err.correlationId,
+        },
+      );
+    }
+  }
+}
+
+/**
+ * The cursor to follow after `page`, or `undefined` to stop. No cursor, an empty page and a
+ * cursor already used all mean "nothing further to fetch".
+ */
+function continuation(page: UnpublishedItemsPage, seen: Set<string>): string | undefined {
+  const next = page.nextCursor;
+  if (next === undefined || page.items.length === 0 || seen.has(next)) return undefined;
+  seen.add(next);
+  return next;
 }

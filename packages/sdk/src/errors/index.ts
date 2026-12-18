@@ -1,6 +1,12 @@
 /** Machine-readable category shared by every SDK error. */
 export type WalmartErrorCode =
-  "configuration" | "validation" | "authentication" | "network" | "api" | "indeterminate";
+  | "configuration"
+  | "validation"
+  | "authentication"
+  | "network"
+  | "api"
+  | "indeterminate"
+  | "partial";
 
 /** One entry from Walmart's `{ error: [...] }` payload. */
 export interface WalmartUpstreamError {
@@ -228,6 +234,42 @@ export class WalmartIndeterminateWriteError extends WalmartError {
       upstreamCode: this.upstreamCode,
       guidance: this.guidance,
       retryable: this.retryable,
+    };
+  }
+}
+
+export interface WalmartPartialResultErrorInit<T> extends WalmartErrorInit {
+  /** Everything gathered before the failure. */
+  items: readonly T[];
+  /** Cursor of the page that failed; pass it as `nextCursor` to resume. Absent: start over. */
+  resumeCursor?: string;
+  /** True when Walmart reported more items than were gathered. */
+  truncated?: boolean;
+}
+
+/**
+ * A multi-page read failed part-way. `items` holds everything fetched before the failure and
+ * `resumeCursor` the cursor to resume from, so a long listing is not thrown away. The page
+ * failure itself is in `cause` (a {@link WalmartApiError}, {@link WalmartAuthError} or
+ * {@link WalmartNetworkError}). Reads are safe to repeat, so resuming is always allowed.
+ */
+export class WalmartPartialResultError<T = unknown> extends WalmartError {
+  readonly items: readonly T[];
+  readonly resumeCursor?: string;
+  readonly truncated: boolean;
+  constructor(message: string, init: WalmartPartialResultErrorInit<T>) {
+    super("partial", message, init);
+    this.name = "WalmartPartialResultError";
+    this.items = init.items;
+    this.resumeCursor = init.resumeCursor;
+    this.truncated = init.truncated ?? true;
+  }
+  override toJSON(): Record<string, unknown> {
+    return {
+      ...super.toJSON(),
+      itemCount: this.items.length,
+      resumeCursor: this.resumeCursor,
+      truncated: this.truncated,
     };
   }
 }

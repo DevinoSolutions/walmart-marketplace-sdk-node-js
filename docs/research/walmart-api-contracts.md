@@ -912,18 +912,23 @@ The two writes are **not retried and not idempotent**; see
 The SDK sends the request exactly once (ADR 0001) and classifies what happened, so a caller
 never has to guess whether the money or the template moved:
 
-| What happened                                   | Thrown                                     | Meaning                               |
-| ----------------------------------------------- | ------------------------------------------ | ------------------------------------- |
-| bad input                                       | `WalmartValidationError`                   | nothing was sent                      |
-| token call failed (network or `401`)            | `WalmartAuthError` / `WalmartNetworkError` | nothing was sent                      |
-| signal already aborted                          | the abort `DOMException`                   | nothing was sent                      |
-| `4xx` (incl. `401`, `429`)                      | `WalmartApiError` / `WalmartAuthError`     | Walmart refused; nothing changed      |
-| `5xx`, network error, timeout, abort after send | `WalmartIndeterminateWriteError`           | **UNKNOWN**: it may have been applied |
+| What happened                                                      | Thrown                                     | Meaning                               |
+| ------------------------------------------------------------------ | ------------------------------------------ | ------------------------------------- |
+| bad input                                                          | `WalmartValidationError`                   | nothing was sent                      |
+| token call failed (network or `401`)                               | `WalmartAuthError` / `WalmartNetworkError` | nothing was sent                      |
+| signal already aborted                                             | the abort `DOMException`                   | nothing was sent                      |
+| `4xx` (incl. `401`, `429`)                                         | `WalmartApiError` / `WalmartAuthError`     | Walmart refused; nothing changed      |
+| `408`, `5xx`, network error, timeout, abort after send, a redirect | `WalmartIndeterminateWriteError`           | **UNKNOWN**: it may have been applied |
 
 `WalmartIndeterminateWriteError` has `code: "indeterminate"`, `retryable: false`, the
 `operation`, the `target` (purchase order id or template id), `submittedAt`, the HTTP `status`
 and Walmart's `upstreamCode` when there was a response, the original error as `cause`, and a
-`guidance` sentence naming the read to do first. **ASSUMPTION:** that a `429` is a definite
+`guidance` sentence naming the read to do first. **No error these two writes throw ever has
+`retryable: true`**: a `429` is rethrown as a `WalmartApiError` with `retryable: false` and a
+message that says not to resend blindly (reads keep `retryable: true` for `429`/`5xx`).
+**Redirects are never followed** (`redirect: "error"`, every request): a `307`/`308` would replay
+the body and carry `WM_SEC.ACCESS_TOKEN` to another host. A redirect surfaces as a
+`WalmartNetworkError`, which on these writes means an indeterminate outcome. **ASSUMPTION:** that a `429` is a definite
 refusal (Walmart throttles at the gateway before the service sees the call), and that a `5xx`
 from this gateway may still have been applied (the cautious reading, not an observation).
 
@@ -1008,6 +1013,14 @@ from this gateway may still have been applied (the cautious reading, not an obse
   `refund.refundCharges.refundCharge[].charge{ chargeType, chargeAmount{ amount < 0 }, tax }`:
   LIVE-OBSERVED 2026-12-03 as to the key paths (the owner's read-back), with the exact charge
   names and `refundReason` echo **ASSUMPTION**. The SDK parses this defensively and keeps `raw`.
+- **Input checks done locally, before anything is sent** (SDK rules, not Walmart's): every amount
+  and tax must be finite and a whole number of cents (a sub-cent value that would round to 0 is
+  refused); `input.purchaseOrderId` (set by `buildFullRefund`) must equal the order id being
+  refunded; `options.maxAmount` caps amounts plus tax; and when the caller passes
+  `options.order` (the order read with `orders.get`) the SDK also checks it is the same order,
+  that each line and charge exists, that no charge or tax exceeds what was charged, and that the
+  line's total including refunds already recorded does not exceed what was charged. Without
+  `options.order` the line-level ceiling is not checked: Walmart enforces it (DOC-CITED).
 - **Errors.** Not observed for this endpoint. A `4xx` is mapped through the §10 envelopes. The
   likely business refusals (refund exceeds the original charge, unknown order, a suspended
   partner's `403 FORBIDDEN.GMP_GATEWAY_API`) are ASSUMPTION as to wording and code.
@@ -1074,6 +1087,9 @@ currency }`, `customerRating`, `pageViews`, `lifecycleStatus`, `unpublishedDate`
   reports a `totalCount` larger than the items returned and gives no cursor, the page has
   `truncated: true`: narrow `fromDate`/`toDate` or filter by reason rather than trust the list.
   `limit` has no documented maximum (ASSUMPTION; the owner's script used 200).
+  `collectUnpublishedItems` returns `{ items, totalCount, truncated }` (the iterator cannot carry
+  the flag). A page failing mid-walk throws `WalmartPartialResultError` with the `items` gathered
+  so far and the `resumeCursor` of the page that failed (reads are safe to repeat).
 
 ### Left out, and why
 

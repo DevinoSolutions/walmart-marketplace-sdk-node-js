@@ -412,7 +412,7 @@ describe("orders.refund is sent exactly once, whatever goes wrong", () => {
     },
   );
 
-  it("HTTP 429 is not retried and is a definite refusal (Walmart throttled it before applying)", async () => {
+  it("HTTP 429 is not retried, is a definite refusal, and never advertises retryable", async () => {
     const { client, calls } = createHarness([
       errorRoute("POST", "/refund", 429, walmartError("REQUEST_THRESHOLD_VIOLATED", "slow down")),
     ]);
@@ -421,7 +421,8 @@ describe("orders.refund is sent exactly once, whatever goes wrong", () => {
     expect(refundCalls(calls)).toHaveLength(1);
     expect(error).toBeInstanceOf(WalmartApiError);
     expect(error).not.toBeInstanceOf(WalmartIndeterminateWriteError);
-    expect(error).toMatchObject({ status: 429, retryable: true });
+    expect(error).toMatchObject({ status: 429, retryable: false });
+    expect((error as WalmartApiError).message).toMatch(/Do not resend blindly/);
   });
 
   it("a network error is not retried and is INDETERMINATE", async () => {
@@ -608,6 +609,7 @@ describe("orders.buildFullRefund (pure)", () => {
 
     expect(calls).toHaveLength(before); // pure: no request
     expect(built).toEqual({
+      purchaseOrderId: "PO-FIXTURE-1",
       currency: "CAD",
       lines: [
         {

@@ -229,7 +229,7 @@ describe("shipping.updateTemplate is sent exactly once, whatever goes wrong", ()
     },
   );
 
-  it("HTTP 429 is not retried and stays a plain, retryable-advice WalmartApiError", async () => {
+  it("HTTP 429 is not retried and stays a plain WalmartApiError that does not advertise retryable", async () => {
     const { client, calls } = createHarness([
       errorRoute(
         "PUT",
@@ -245,7 +245,7 @@ describe("shipping.updateTemplate is sent exactly once, whatever goes wrong", ()
     expect(putCalls(calls)).toHaveLength(1);
     expect(error).toBeInstanceOf(WalmartApiError);
     expect(error).not.toBeInstanceOf(WalmartIndeterminateWriteError);
-    expect(error).toMatchObject({ status: 429, retryable: true });
+    expect(error).toMatchObject({ status: 429, retryable: false });
   });
 
   it("a network error is not retried and is INDETERMINATE", async () => {

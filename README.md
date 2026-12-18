@@ -110,7 +110,8 @@ import { WalmartIndeterminateWriteError } from "@joinmarka/walmart";
 const order = await client.orders.get(poId);
 const input = client.orders.buildFullRefund(order, "1", "ItemNotReceivedByCustomer");
 try {
-  await client.orders.refund(poId, input);
+  // Pass the order and a ceiling: the SDK then refuses anything above what was charged.
+  await client.orders.refund(poId, input, { order, maxAmount: 500 });
 } catch (err) {
   if (err instanceof WalmartIndeterminateWriteError) {
     // The refund may or may not have gone through. err.guidance says what to do: read the
