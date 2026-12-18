@@ -2,6 +2,7 @@ import type { WalmartClient, WalmartClientConfig } from "../types.js";
 import { TokenCache } from "../auth/index.js";
 import { CatalogApiImpl } from "../catalog/api.js";
 import { FeedsApiImpl } from "../feeds/api.js";
+import { InsightsApiImpl } from "../insights/api.js";
 import { InventoryApiImpl } from "../inventory/api.js";
 import { ItemsApiImpl } from "../items/api.js";
 import { LagTimeApiImpl } from "../lagtime/api.js";
@@ -51,5 +52,6 @@ export function createWalmartClient(config: WalmartClientConfig): WalmartClient 
     catalog: new CatalogApiImpl(http),
     shipping: new ShippingApiImpl(http),
     reports: new ReportsApiImpl(http),
+    insights: new InsightsApiImpl(http),
   };
 }

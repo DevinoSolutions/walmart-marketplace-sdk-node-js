@@ -1,0 +1,110 @@
+{
+  "order": {
+    "purchaseOrderId": "PO-FIXTURE-1",
+    "customerOrderId": "CO-FIXTURE-1",
+    "customerEmailId": "buyer@example.invalid",
+    "orderDate": 946684800000,
+    "shippingInfo": {
+      "phone": "0000000000",
+      "estimatedDeliveryDate": 946944000000,
+      "estimatedShipDate": 946771200000,
+      "methodCode": "Standard",
+      "postalAddress": {
+        "name": "Test Buyer",
+        "address1": "1 Example Street",
+        "address2": null,
+        "city": "Exampleton",
+        "state": "ON",
+        "postalCode": "A1A 1A1",
+        "country": "CA",
+        "addressType": "RESIDENTIAL"
+      },
+      "carrierMethodName": null
+    },
+    "orderLines": {
+      "orderLine": [
+        {
+          "lineNumber": "1",
+          "shipFromCountry": "CA",
+          "item": {
+            "productName": "Fixture Product 1TB",
+            "sku": "SKU-FIXTURE-1"
+          },
+          "charges": {
+            "charge": [
+              {
+                "chargeType": "PRODUCT",
+                "chargeName": "ItemPrice",
+                "chargeAmount": { "currency": "CAD", "amount": 100 },
+                "tax": {
+                  "taxName": "TAX",
+                  "taxAmount": { "currency": "CAD", "amount": 5 }
+                },
+                "taxDetails": [
+                  {
+                    "taxName": "GST",
+                    "taxAmount": { "currency": "CAD", "amount": 5 }
+                  }
+                ],
+                "isDiscount": false
+              },
+              {
+                "chargeType": "TAX",
+                "chargeName": "GST",
+                "chargeAmount": { "currency": "CAD", "amount": 5 },
+                "tax": { "taxName": "TAX", "taxAmount": { "currency": "CAD", "amount": 0 } },
+                "isDiscount": false
+              },
+              {
+                "chargeType": "PRODUCT",
+                "chargeName": "ITEM_PRICE_AFTER_DISCOUNT",
+                "chargeAmount": { "currency": "CAD", "amount": 100 },
+                "tax": { "taxName": "TAX", "taxAmount": { "currency": "CAD", "amount": 0 } },
+                "isDiscount": false
+              },
+              {
+                "chargeType": "TAX",
+                "chargeName": "TAX",
+                "chargeAmount": { "currency": "CAD", "amount": 5 },
+                "tax": { "taxName": "TAX", "taxAmount": { "currency": "CAD", "amount": 0 } },
+                "isDiscount": false
+              }
+            ]
+          },
+          "orderLineQuantity": { "unitOfMeasurement": "EACH", "amount": "1" },
+          "statusDate": 946857600000,
+          "orderLineStatuses": {
+            "orderLineStatus": [
+              {
+                "status": "Delivered",
+                "subSellerId": null,
+                "statusQuantity": { "unitOfMeasurement": "EACH", "amount": "1" },
+                "cancellationReason": null,
+                "trackingInfo": {
+                  "shipDateTime": 946688400000,
+                  "carrierName": { "otherCarrier": null, "carrier": "CPC" },
+                  "methodCode": "Standard",
+                  "carrierMethodCode": null,
+                  "trackingNumber": "TRACK-FIXTURE-1",
+                  "trackingURL": "https://example.invalid/track/TRACK-FIXTURE-1",
+                  "packageStatus": "Delivered",
+                  "shipmentNo": "SHIPMENT-FIXTURE-1",
+                  "actualDeliveryDateTime": 946857600000
+                },
+                "returnCenterAddress": null,
+                "sellerOrderId": null
+              }
+            ]
+          },
+          "refund": null,
+          "fulfillment": {
+            "fulfillmentOption": "DELIVERY_ONLY",
+            "shipMethod": "STANDARD",
+            "pickUpDateTime": null,
+            "pickUpBy": null
+          }
+        }
+      ]
+    }
+  }
+}

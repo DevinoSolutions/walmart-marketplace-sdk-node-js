@@ -1,6 +1,12 @@
 /** Machine-readable category shared by every SDK error. */
 export type WalmartErrorCode =
-  "configuration" | "validation" | "authentication" | "network" | "api";
+  | "configuration"
+  | "validation"
+  | "authentication"
+  | "network"
+  | "api"
+  | "indeterminate"
+  | "partial";
 
 /** One entry from Walmart's `{ error: [...] }` payload. */
 export interface WalmartUpstreamError {
@@ -167,6 +173,103 @@ export class WalmartApiError extends WalmartError {
       body: this.body,
       errors: this.errors,
       retryable: this.retryable,
+    };
+  }
+}
+
+export interface WalmartIndeterminateWriteErrorInit extends WalmartErrorInit {
+  /** The write that was in flight, e.g. `"orders.refund"`. */
+  operation: string;
+  /** What the write targeted (a purchase-order id or template id), when there is one. */
+  target?: string;
+  /** ISO-8601 UTC time the request was dispatched. */
+  submittedAt: string;
+  /** HTTP status when Walmart answered with an ambiguous `5xx`; absent for a transport failure. */
+  status?: number;
+  upstreamCode?: string;
+  /** What the caller should do next. Defaults to a generic read-before-resend instruction. */
+  guidance?: string;
+}
+
+/**
+ * The outcome of a money-moving or settings write is UNKNOWN: the request may or may not have
+ * been applied. Thrown instead of {@link WalmartNetworkError} / a `5xx` {@link WalmartApiError}
+ * by the writes that must never be repeated blind (`orders.refund`, `shipping.updateTemplate`),
+ * when the request was dispatched and then the connection failed, timed out, was aborted by
+ * the caller, or Walmart answered `5xx`.
+ *
+ * **Read the resource before doing anything else** (`orders.get` shows the line's refund
+ * charges; `shipping.getTemplate` shows the template). Resending without that read can refund
+ * twice. The SDK never retries (ADR 0001), and `retryable` is always `false`; the underlying
+ * failure is in `cause`.
+ */
+export class WalmartIndeterminateWriteError extends WalmartError {
+  readonly operation: string;
+  readonly target?: string;
+  readonly submittedAt: string;
+  readonly status?: number;
+  readonly upstreamCode?: string;
+  readonly guidance: string;
+  readonly retryable = false as const;
+  constructor(message: string, init: WalmartIndeterminateWriteErrorInit) {
+    super("indeterminate", message, init);
+    this.name = "WalmartIndeterminateWriteError";
+    this.operation = init.operation;
+    this.target = init.target;
+    this.submittedAt = init.submittedAt;
+    this.status = init.status;
+    this.upstreamCode = init.upstreamCode;
+    this.guidance =
+      init.guidance ??
+      `The ${init.operation} request may or may not have been applied. Read the resource ` +
+        "before resending; a blind resend can apply the write twice.";
+  }
+  override toJSON(): Record<string, unknown> {
+    return {
+      ...super.toJSON(),
+      operation: this.operation,
+      target: this.target,
+      submittedAt: this.submittedAt,
+      status: this.status,
+      upstreamCode: this.upstreamCode,
+      guidance: this.guidance,
+      retryable: this.retryable,
+    };
+  }
+}
+
+export interface WalmartPartialResultErrorInit<T> extends WalmartErrorInit {
+  /** Everything gathered before the failure. */
+  items: readonly T[];
+  /** Cursor of the page that failed; pass it as `nextCursor` to resume. Absent: start over. */
+  resumeCursor?: string;
+  /** True when Walmart reported more items than were gathered. */
+  truncated?: boolean;
+}
+
+/**
+ * A multi-page read failed part-way. `items` holds everything fetched before the failure and
+ * `resumeCursor` the cursor to resume from, so a long listing is not thrown away. The page
+ * failure itself is in `cause` (a {@link WalmartApiError}, {@link WalmartAuthError} or
+ * {@link WalmartNetworkError}). Reads are safe to repeat, so resuming is always allowed.
+ */
+export class WalmartPartialResultError<T = unknown> extends WalmartError {
+  readonly items: readonly T[];
+  readonly resumeCursor?: string;
+  readonly truncated: boolean;
+  constructor(message: string, init: WalmartPartialResultErrorInit<T>) {
+    super("partial", message, init);
+    this.name = "WalmartPartialResultError";
+    this.items = init.items;
+    this.resumeCursor = init.resumeCursor;
+    this.truncated = init.truncated ?? true;
+  }
+  override toJSON(): Record<string, unknown> {
+    return {
+      ...super.toJSON(),
+      itemCount: this.items.length,
+      resumeCursor: this.resumeCursor,
+      truncated: this.truncated,
     };
   }
 }

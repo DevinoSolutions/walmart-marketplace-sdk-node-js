@@ -1,0 +1,77 @@
+{
+  "order": {
+    "purchaseOrderId": "PO-FIXTURE-1",
+    "customerOrderId": "CO-FIXTURE-1",
+    "customerEmailId": "buyer@example.invalid",
+    "orderDate": 946684800000,
+    "shippingInfo": {
+      "phone": "0000000000",
+      "methodCode": "Standard",
+      "postalAddress": {
+        "name": "Test Buyer",
+        "address1": "1 Example Street",
+        "address2": null,
+        "city": "Exampleton",
+        "state": "ON",
+        "postalCode": "A1A 1A1",
+        "country": "CA",
+        "addressType": "RESIDENTIAL"
+      }
+    },
+    "orderLines": {
+      "orderLine": [
+        {
+          "lineNumber": "1",
+          "shipFromCountry": "CA",
+          "item": {
+            "productName": "Fixture Product 1TB",
+            "sku": "SKU-FIXTURE-1"
+          },
+          "charges": {
+            "charge": [
+              {
+                "chargeType": "PRODUCT",
+                "chargeName": "ItemPrice",
+                "chargeAmount": { "currency": "CAD", "amount": 100 },
+                "tax": {
+                  "taxName": "TAX",
+                  "taxAmount": { "currency": "CAD", "amount": 5 }
+                },
+                "isDiscount": false
+              }
+            ]
+          },
+          "orderLineQuantity": { "unitOfMeasurement": "EACH", "amount": "1" },
+          "statusDate": 946857600000,
+          "orderLineStatuses": {
+            "orderLineStatus": [
+              {
+                "status": "Delivered",
+                "statusQuantity": { "unitOfMeasurement": "EACH", "amount": "1" }
+              }
+            ]
+          },
+          "refund": {
+            "refundId": null,
+            "refundComments": null,
+            "refundCharges": {
+              "refundCharge": [
+                {
+                  "charge": {
+                    "chargeType": "PRODUCT",
+                    "chargeAmount": { "currency": "CAD", "amount": -100 },
+                    "tax": {
+                      "taxName": "GST",
+                      "taxAmount": { "currency": "CAD", "amount": -5 }
+                    },
+                    "isDiscount": false
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

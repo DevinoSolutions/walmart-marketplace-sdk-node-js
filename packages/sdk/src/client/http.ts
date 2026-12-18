@@ -2,7 +2,13 @@ import type { RequestOptions } from "../types.js";
 import type { OperationSpec } from "../operations.js";
 import type { ResolvedConfig } from "./config.js";
 import type { TokenCache } from "../auth/index.js";
-import { WalmartConfigurationError } from "../errors/index.js";
+import {
+  WalmartApiError,
+  WalmartConfigurationError,
+  WalmartIndeterminateWriteError,
+  WalmartNetworkError,
+} from "../errors/index.js";
+import { isAbortError } from "../util.js";
 import { parseJsonSafe, toUpstreamError } from "../errors/parse-upstream.js";
 import { buildApiHeaders } from "./headers.js";
 import { sendRaw, type RequestBody } from "./transport.js";
@@ -22,6 +28,16 @@ export interface RequestSpec {
   form?: FormData;
   /** Raw query string appended verbatim — used for opaque `nextCursor` values. */
   rawQuery?: string;
+}
+
+/** Describes a write that must never be repeated blind; see `WalmartHttpClient.requestWrite`. */
+interface WriteContext {
+  /** Dotted operation id, e.g. `orders.refund`. */
+  operation: string;
+  /** The purchase-order or template id the write targets. */
+  target?: string;
+  /** What the caller should read before resending. */
+  guidance: string;
 }
 
 /** A completed 2xx response. */
@@ -88,8 +104,87 @@ export class WalmartHttpClient {
 
   async request(spec: RequestSpec, options: RequestOptions = {}): Promise<HttpResult> {
     const token = await this.#tokens.get(options);
+    return this.#send(spec, options, token.accessToken, this.config.correlationId());
+  }
+
+  /**
+   * One dispatch of a write whose outcome must never be guessed (`orders.refund`,
+   * `shipping.updateTemplate`).
+   *
+   * Identical to {@link request} on success and on a definite refusal (`4xx`, including `429`
+   * and `401`, which Walmart rejects before applying anything). Once the request has been
+   * dispatched, a transport failure, a timeout, a caller abort or a `5xx` answer leaves the
+   * outcome unknown, so they surface as {@link WalmartIndeterminateWriteError} instead of a
+   * retry-looking network or API error. Failing to obtain the access token happens BEFORE
+   * dispatch, so it surfaces unchanged: nothing was sent.
+   */
+  async requestWrite(
+    spec: RequestSpec,
+    options: RequestOptions,
+    ctx: WriteContext,
+  ): Promise<HttpResult> {
+    const token = await this.#tokens.get(options);
     const correlationId = this.config.correlationId();
-    const headers = buildApiHeaders(this.config, correlationId, token.accessToken);
+    const submittedAt = new Date(this.config.now()).toISOString();
+    const abortedBeforeSend = options.signal?.aborted === true;
+    try {
+      return await this.#send(spec, options, token.accessToken, correlationId);
+    } catch (err) {
+      const transport = err instanceof WalmartNetworkError || isAbortError(err);
+      // A caller abort that was already in force never reached the wire.
+      if (transport && !abortedBeforeSend) {
+        const reason = err instanceof Error ? err.message : "transport failure";
+        throw new WalmartIndeterminateWriteError(
+          `The ${ctx.operation} request was dispatched but its outcome is unknown (${reason}). ${ctx.guidance}`,
+          {
+            operation: ctx.operation,
+            target: ctx.target,
+            submittedAt,
+            correlationId: err instanceof WalmartNetworkError ? err.correlationId : correlationId,
+            cause: err,
+            guidance: ctx.guidance,
+          },
+        );
+      }
+      if (err instanceof WalmartApiError && (err.status >= 500 || err.status === 408)) {
+        throw new WalmartIndeterminateWriteError(
+          `Walmart answered HTTP ${err.status} to ${ctx.operation}, so the write may or may not have been applied. ${ctx.guidance}`,
+          {
+            operation: ctx.operation,
+            target: ctx.target,
+            submittedAt,
+            status: err.status,
+            upstreamCode: err.upstreamCode,
+            correlationId: err.correlationId,
+            cause: err,
+            guidance: ctx.guidance,
+          },
+        );
+      }
+      // A definite refusal (4xx). It stays a WalmartApiError, but a money-moving write must never
+      // advertise `retryable: true`: a 429 resend without a read-back is how a refund is paid twice.
+      if (err instanceof WalmartApiError && err.retryable) {
+        throw new WalmartApiError(`${err.message} Do not resend blindly. ${ctx.guidance}`, {
+          status: err.status,
+          upstreamCode: err.upstreamCode,
+          body: err.body,
+          errors: err.errors,
+          retryable: false,
+          correlationId: err.correlationId,
+          cause: err,
+        });
+      }
+      throw err;
+    }
+  }
+
+  async #send(
+    spec: RequestSpec,
+    options: RequestOptions,
+    accessToken: string,
+    correlationId: string,
+  ): Promise<HttpResult> {
+    const headers = buildApiHeaders(this.config, correlationId, accessToken);
 
     let body: RequestBody | undefined;
     if (spec.form !== undefined) {
