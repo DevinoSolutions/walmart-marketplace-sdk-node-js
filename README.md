@@ -9,6 +9,8 @@ A transport-independent TypeScript SDK for the Walmart Marketplace **Global API*
 - **Zero runtime dependencies** other than `zod`
 - Strict TypeScript, no `any`, ESM only
 
+> **Documentation:** [https://docs.joinmarka.com/docs/sdks/walmart](https://docs.joinmarka.com/docs/sdks/walmart) · [all Marka SDKs](https://docs.joinmarka.com/docs/sdks)
+
 ```bash
 npm install @joinmarka/walmart
 ```
@@ -237,6 +239,8 @@ WALMART_LIVE_TESTS=true npm run test:live
 ```
 
 It skips cleanly without credentials and never runs in CI.
+
+Prefer not to write the integration yourself? Marka (https://joinmarka.com) is the hosted product from the same team.
 
 ## License
 

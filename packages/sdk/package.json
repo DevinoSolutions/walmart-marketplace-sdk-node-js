@@ -15,7 +15,12 @@
     "ecommerce",
     "seller",
     "inventory",
-    "marka"
+    "marka",
+    "api",
+    "typescript",
+    "nodejs",
+    "walmart-marketplace",
+    "orders"
   ],
   "sideEffects": false,
   "main": "./dist/index.js",
@@ -54,7 +59,7 @@
     "url": "git+https://github.com/DevinoSolutions/walmart-marketplace-sdk-node-js.git",
     "directory": "packages/sdk"
   },
-  "homepage": "https://github.com/DevinoSolutions/walmart-marketplace-sdk-node-js#readme",
+  "homepage": "https://docs.joinmarka.com/docs/sdks/walmart",
   "bugs": {
     "url": "https://github.com/DevinoSolutions/walmart-marketplace-sdk-node-js/issues"
   }
