@@ -4,14 +4,16 @@ name: Release
 #
 # Authentication: npm trusted publishing (OIDC). Configure the package on npmjs.com under
 # Settings -> Trusted Publisher -> GitHub Actions (repository DevinoSolutions/walmart-marketplace-sdk-node-js,
-# workflow release.yml). If the repository secret NPM_TOKEN is set, it is used instead.
+# workflow release.yml). No npm token is used.
+#
+# The gate (install, lint, test, build, pack) runs in the `verify` job, which has no publish
+# identity and uploads the packed tarball. The `publish` job only publishes that tarball.
 on:
   push:
     tags:
       - "v*"
 
 permissions:
-  id-token: write # OIDC token for npm trusted publishing and provenance
   contents: read
 
 concurrency:
@@ -19,12 +21,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Gate and publish
+  verify:
+    name: Gate and pack
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+    permissions:
+      contents: read
     defaults:
       run:
         shell: bash
@@ -38,7 +40,7 @@ jobs:
       - name: Use a trusted-publishing capable npm
         run: |
           set -o pipefail
-          npm install -g npm@latest
+          npm install -g npm@11.21.3
           npm --version
       - name: Check the tag matches the package version
         run: |
@@ -94,31 +96,64 @@ jobs:
         run: |
           set -o pipefail
           npm run docs:api
-      - name: npm pack (dry run)
+      - name: Pack
         run: |
           set -o pipefail
-          npm pack --dry-run -w @joinmarka/walmart
+          mkdir -p release-pack
+          npm pack -w @joinmarka/walmart --pack-destination release-pack
+          ls -l release-pack
+      - name: Upload the packed tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-pack
+          path: release-pack/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # OIDC token for npm trusted publishing and provenance
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+          registry-url: https://registry.npmjs.org
+      - name: Use a trusted-publishing capable npm
+        run: |
+          set -o pipefail
+          npm install -g npm@11.21.3
+          npm --version
+      - name: Download the packed tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: release-pack
+          path: release-pack
       - name: Skip versions that are already on npm
         id: published
         run: |
           set -o pipefail
-          PKG_VERSION="$(node -p "require('./packages/sdk/package.json').version")"
+          TARBALL="$(ls release-pack/*.tgz)"
+          PKG_VERSION="$(tar -xzOf "$TARBALL" package/package.json | node -e "process.stdout.write(JSON.parse(require('fs').readFileSync(0, 'utf8')).version)")"
+          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
           if npm view "@joinmarka/walmart@${PKG_VERSION}" version >/dev/null 2>&1; then
             echo "v${PKG_VERSION} is already on npm; nothing to publish."
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Publish with a token (only if NPM_TOKEN is set)
-        if: ${{ env.NPM_TOKEN != '' && steps.published.outputs.exists != 'true' }}
-        run: |
-          set -o pipefail
-          npm publish --provenance --access public -w @joinmarka/walmart
-        env:
-          NODE_AUTH_TOKEN: ${{ env.NPM_TOKEN }}
       - name: Publish with npm trusted publishing (OIDC)
-        if: ${{ env.NPM_TOKEN == '' && steps.published.outputs.exists != 'true' }}
+        if: ${{ steps.published.outputs.exists != 'true' }}
+        env:
+          TARBALL: ${{ steps.published.outputs.tarball }}
         run: |
           set -o pipefail
-          # No token configured: npm exchanges the GitHub OIDC identity for a short-lived publish credential.
-          npm publish --provenance --access public -w @joinmarka/walmart
+          # npm exchanges the GitHub OIDC identity for a short-lived publish credential.
+          npm publish "$TARBALL" --provenance --access public
