@@ -101,20 +101,34 @@ export interface ListItemsParams {
   publishedStatus?: string;
 }
 
-/** One page of items. */
+/**
+ * One page of items. `items.list` returns exactly ONE page (Walmart CA serves 20 by default,
+ * at most 200): a catalogue larger than the page is truncated unless you page on or use
+ * `items.listAll`. Check {@link ItemsPage.hasMore} to tell a complete result from a partial one.
+ */
 export interface ItemsPage {
   items: WalmartItem[];
   /** Total across all pages when Walmart reports it. */
   totalItems?: number;
+  /**
+   * `true` when more items exist beyond this page, `false` when this page reaches the end.
+   * Derived from `offset`, the rows Walmart actually served and `totalItems`, so it stays right
+   * when Walmart serves fewer rows than `limit`. `undefined` when it cannot be known: no
+   * `totalItems` in the response, or the page was fetched with a `nextCursor` (cursor paging is
+   * server-stateful; follow {@link ItemsPage.nextCursor} or use `items.listAll`).
+   */
+  hasMore?: boolean;
   /** Absent on the last page. */
   nextCursor?: string;
 }
 
 export interface ItemsApi {
+  /** Fetches ONE page (see {@link ItemsPage}); use `listAll` to get the whole catalogue. */
   list(params?: ListItemsParams, options?: RequestOptions): Promise<ItemsPage>;
   /**
    * Walks every page, yielding items one at a time. Pages by `offset` (stateless; stops at
    * `totalItems`) unless `params.nextCursor` is given, in which case it follows the cursor.
+   * `params.limit` only sets the page size, never the number of items returned.
    */
   listAll(params?: ListItemsParams, options?: RequestOptions): AsyncIterableIterator<WalmartItem>;
   get(sku: string, options?: RequestOptions): Promise<WalmartItem>;

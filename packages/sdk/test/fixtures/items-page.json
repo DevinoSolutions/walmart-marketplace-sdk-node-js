@@ -1,0 +1,33 @@
+{
+  "ItemResponse": [
+    {
+      "mart": "WALMART_CA",
+      "sku": "SKU-FIXTURE-1",
+      "wpid": "WPIDFIXTURE01",
+      "upc": "000000000001",
+      "gtin": "00000000000001",
+      "productName": "Fixture Light Enhancement Kit - White (SKU-FIXTURE-1) - 2 Modules",
+      "shelf": "[\"Root\",\"Electronics\",\"Computer Components\",\"RAM\"]",
+      "productType": "RAM Memory",
+      "price": { "currency": "CAD", "amount": 159.99 },
+      "publishedStatus": "UNPUBLISHED",
+      "lifecycleStatus": "ACTIVE",
+      "itemId": "1000000001"
+    },
+    {
+      "mart": "WALMART_CA",
+      "sku": "SKU-FIXTURE-2",
+      "wpid": "WPIDFIXTURE02",
+      "upc": "000000000002",
+      "gtin": "00000000000002",
+      "productName": "Fixture Light Enhancement Kit - Black (SKU-FIXTURE-2) - 2 Modules",
+      "shelf": "[\"Root\",\"Electronics\",\"Computer Components\",\"RAM\"]",
+      "productType": "RAM Memory",
+      "price": { "currency": "CAD", "amount": 159.99 },
+      "publishedStatus": "PUBLISHED",
+      "lifecycleStatus": "ACTIVE",
+      "itemId": "1000000002"
+    }
+  ],
+  "totalItems": 2
+}
