@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { WalmartApiError, WalmartValidationError } from "../src/index.js";
 import type { MockRoute } from "../src/testing/index.js";
-import { apiCalls, createHarness, errorRoute, jsonRoute, SAMPLE_ITEM } from "./helpers.js";
+import {
+  apiCalls,
+  createHarness,
+  errorRoute,
+  jsonRoute,
+  loadFixture,
+  SAMPLE_ITEM,
+} from "./helpers.js";
 
 describe("items.list", () => {
   it("maps the ItemResponse envelope onto WalmartItem", async () => {
@@ -59,6 +66,7 @@ describe("items.list", () => {
     await expect(client.items.list()).resolves.toEqual({
       items: [],
       totalItems: 0,
+      hasMore: false,
       nextCursor: undefined,
     });
   });
@@ -295,6 +303,138 @@ describe("items.listAll", () => {
     const viaCursor: string[] = [];
     for await (const item of cursored.items.listAll({ nextCursor: "*" })) viaCursor.push(item.sku);
     expect(viaCursor).toEqual(["SKU-1"]);
+  });
+});
+
+/**
+ * Live-verified 2026-12-25 (Walmart CA): an uncursored `GET /v3/items` returns 20 items by
+ * default, `totalItems` is the whole catalogue (here 59 vs a 50-item page), and `limit=200`
+ * returns everything in one page. A single `items.list` call is ONE page; `hasMore` makes a
+ * partial page visible and `listAll` walks the rest.
+ */
+describe("items paging over a multi-page catalogue", () => {
+  const template = loadFixture<{ ItemResponse: Record<string, unknown>[] }>("items-page.json")
+    .ItemResponse[0];
+
+  /**
+   * Offset-paged route over `total` items. `cap` models the server serving fewer rows than the
+   * caller asked for; `reportTotal: false` drops `totalItems` from the envelope.
+   */
+  function catalogue(total: number, opts: { cap?: number; reportTotal?: boolean } = {}): MockRoute {
+    return {
+      method: "GET",
+      pathPattern: "/v3/items",
+      reply: (req) => {
+        const offset = Number(req.url.searchParams.get("offset") ?? "0");
+        const asked = Number(req.url.searchParams.get("limit") ?? "20");
+        const limit = Math.min(asked, opts.cap ?? asked);
+        if (offset >= total) {
+          return {
+            status: 404,
+            body: { error: [{ code: "CONTENT_NOT_FOUND.GMP_ITEM_QUERY_API", severity: "INFO" }] },
+          };
+        }
+        const ItemResponse = Array.from({ length: Math.min(limit, total - offset) }, (_, i) => ({
+          ...template,
+          sku: `SKU-${offset + i + 1}`,
+        }));
+        return {
+          status: 200,
+          body: opts.reportTotal === false ? { ItemResponse } : { ItemResponse, totalItems: total },
+        };
+      },
+    };
+  }
+
+  async function collect(
+    client: ReturnType<typeof createHarness>["client"],
+    params: Parameters<ReturnType<typeof createHarness>["client"]["items"]["listAll"]>[0],
+  ): Promise<string[]> {
+    const skus: string[] = [];
+    for await (const item of client.items.listAll(params)) skus.push(item.sku);
+    return skus;
+  }
+
+  it("flags a partial first page with hasMore", async () => {
+    const { client } = createHarness([catalogue(59)]);
+    const page = await client.items.list({ limit: 50 });
+
+    expect(page.items).toHaveLength(50);
+    expect(page.totalItems).toBe(59);
+    expect(page.hasMore).toBe(true);
+  });
+
+  it("clears hasMore on the last page", async () => {
+    const { client } = createHarness([catalogue(59)]);
+    const page = await client.items.list({ limit: 50, offset: 50 });
+
+    expect(page.items).toHaveLength(9);
+    expect(page.hasMore).toBe(false);
+  });
+
+  it("clears hasMore when the catalogue is an exact multiple of the page size", async () => {
+    const { client } = createHarness([catalogue(100)]);
+    const second = await client.items.list({ limit: 50, offset: 50 });
+
+    expect(second.items).toHaveLength(50);
+    expect(second.hasMore).toBe(false);
+  });
+
+  it("reports hasMore false for the empty-catalogue 404", async () => {
+    const { client } = createHarness([catalogue(0)]);
+    expect((await client.items.list()).hasMore).toBe(false);
+  });
+
+  it("leaves hasMore unknown without totalItems or under a cursor", async () => {
+    const { client } = createHarness([catalogue(59, { reportTotal: false })]);
+    expect((await client.items.list({ limit: 50 })).hasMore).toBeUndefined();
+
+    const { client: cursored } = createHarness([
+      jsonRoute("GET", "/v3/items", {
+        ItemResponse: [SAMPLE_ITEM],
+        totalItems: 99,
+        nextCursor: "C",
+      }),
+    ]);
+    expect((await cursored.items.list({ nextCursor: "*" })).hasMore).toBeUndefined();
+  });
+
+  it("listAll returns all 59 items across a 50-item page size", async () => {
+    const { client, calls } = createHarness([catalogue(59)]);
+    const skus = await collect(client, { limit: 50 });
+
+    expect(skus).toHaveLength(59);
+    expect(new Set(skus).size).toBe(59);
+    expect(apiCalls(calls).map((c) => c.url.searchParams.get("offset"))).toEqual(["0", "50"]);
+  });
+
+  it("listAll with the default page size still returns every item", async () => {
+    const { client } = createHarness([catalogue(59)]);
+    expect(await collect(client, undefined)).toHaveLength(59);
+  });
+
+  it("listAll on an exact multiple of the page size makes no extra request", async () => {
+    const { client, calls } = createHarness([catalogue(100)]);
+    const skus = await collect(client, { limit: 50 });
+
+    expect(skus).toHaveLength(100);
+    expect(apiCalls(calls).map((c) => c.url.searchParams.get("offset"))).toEqual(["0", "50"]);
+  });
+
+  it("listAll without totalItems ends on the 404 past an exact multiple", async () => {
+    const { client, calls } = createHarness([catalogue(100, { reportTotal: false })]);
+    const skus = await collect(client, { limit: 50 });
+
+    expect(skus).toHaveLength(100);
+    expect(apiCalls(calls)).toHaveLength(3);
+  });
+
+  it("listAll keeps going when the server serves fewer rows than the requested limit", async () => {
+    const { client, calls } = createHarness([catalogue(59, { cap: 20 })]);
+    const skus = await collect(client, { limit: 200 });
+
+    expect(skus).toHaveLength(59);
+    expect(apiCalls(calls).map((c) => c.url.searchParams.get("offset"))).toEqual(["0", "20", "40"]);
   });
 });
 

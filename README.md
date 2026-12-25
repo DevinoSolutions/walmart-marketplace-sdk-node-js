@@ -59,10 +59,13 @@ file before debugging a `400`.
 ## Reading data
 
 ```ts
-// One page at a time. Items page by offset (Walmart returns no cursor unless you start one
-// with `nextCursor: "*"`); `totalItems` says when to stop.
+// `items.list` returns ONE page (20 items by default). Items page by offset (Walmart returns
+// no cursor unless you start one with `nextCursor: "*"`); `hasMore` / `totalItems` say whether
+// the page you got is the whole catalogue. Use `items.listAll` (above) to get everything.
 const page = await client.items.list({ limit: 50, offset: 0 });
-const next = await client.items.list({ limit: 50, offset: 50 });
+if (page.hasMore) {
+  const next = await client.items.list({ limit: 50, offset: 50 });
+}
 
 // Orders from the last 30 days.
 const since = new Date(Date.now() - 30 * 864e5).toISOString();

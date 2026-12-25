@@ -201,6 +201,31 @@ Consequences, all implemented in `items.listAll`:
 locally — that is the value the orders API enforces (§9) and a conservative choice here; Walmart's
 real ceiling for items is **ASSUMPTION** (not probed beyond 500 on a 45-item catalog).
 
+**VERIFIED 2026-12-25 (live, read-only) — `items.list` is ONE page.** On a 59-60 item catalogue:
+an uncursored call with no `limit` returned **20** items with `totalItems` = the whole catalogue;
+`limit=200` returned every item in one page; `offset=50` returned the remaining 9-10;
+`items.listAll` returned every item (all unique) for `limit` 1 / 20 / 50 / 200 / unset and for a
+`nextCursor: "*"` start. A report of "50 of 59 items" therefore came from a single-page read
+(`items.list({ limit: 50 })`, or a wrapper that did not page on), not from `listAll`. Nothing in
+the walk was wrong; the gap was that a partial page looked identical to a complete one, which
+is why `ItemsPage.hasMore` exists (`offset` + rows Walmart actually served `< totalItems`;
+`undefined` without `totalItems` or under a cursor). Items now also carry `itemId` (string); it
+stays in `raw`.
+
+Official reference, checked 2026-12-25 (https://developer.walmart.com/ca-marketplace/reference/getallitems):
+`limit` "Defaults to 20 ... cannot be more than 50" and `offset` "Defaults to 0 ... can only be
+used when `includeDetails` is set to true"; `nextCursor` "Defaults to `*` ... used for pagination
+when more than 200 items are retrieved". The live behaviour above differs from the reference
+(`limit=200` is honoured, `offset` works without `includeDetails`), so the live behaviour is what
+the SDK follows. **ASSUMPTION:** the documented 50-item ceiling and `includeDetails` gate may be
+enforced on other accounts or later; `listAll` is robust to a server that serves fewer rows than
+`limit` (it advances by rows served, not rows requested) and is covered by a mocked test.
+
+**No unpublish-reason field on items.** The `GET /v3/items` entry carries only `mart`, `sku`,
+`wpid`, `upc`, `gtin`, `productName`, `shelf`, `productType`, `price`, `publishedStatus`,
+`lifecycleStatus` and `itemId`; an `UNPUBLISHED` or `SYSTEM_PROBLEM` item does not say why. The
+reason comes from the Insights API (`insights.listUnpublishedItems`).
+
 `publishedStatus` values accepted as filters and returning rows: `PUBLISHED`, `UNPUBLISHED`,
 `SYSTEM_PROBLEM`. **ASSUMPTION — full enum:** the set is not exhaustive (the reference does not
 list one), so the SDK types it as a free-form string rather than a union that would reject a

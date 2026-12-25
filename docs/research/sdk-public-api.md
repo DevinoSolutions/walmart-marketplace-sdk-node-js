@@ -130,6 +130,10 @@ insights.collectUnpublishedItems(params: ListUnpublishedItemsParams, options?): 
   2026-10-10, contracts §5). If you start it with `nextCursor` (e.g. `"*"`) it follows the
   cursor instead. Either way it stops when a page yields no SKU it has not already yielded, so
   a misbehaving server cannot spin it forever.
+- `items.list` returns ONE page (Walmart CA serves 20 by default; live-verified 2026-12-25,
+  contracts §5). `ItemsPage.hasMore` is `true` while more items exist past that page, `false` on
+  the last page, and `undefined` when it cannot be known (no `totalItems`, or a `nextCursor`
+  request). To read the whole catalogue use `items.listAll`; `limit` only sets its page size.
 
 `FeedStatus.submittedAt` (ISO-8601 UTC) is read from `feedSubmissionDate`; `feedType` is not
 sent by the status call and is normally `undefined`.

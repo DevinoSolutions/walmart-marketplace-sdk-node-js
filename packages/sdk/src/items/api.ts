@@ -53,8 +53,14 @@ function parseItem(value: unknown): WalmartItem | undefined {
   };
 }
 
-/** Reads the `{ ItemResponse: [...], totalItems, nextCursor }` envelope. */
-function parseItemsPage(json: unknown): ItemsPage {
+/**
+ * Reads the `{ ItemResponse: [...], totalItems, nextCursor }` envelope.
+ *
+ * `offset` is the offset the page was requested at; pass it only for an uncursored request, and
+ * `hasMore` is then derived from it. Left undefined (single-item GET, cursor paging) `hasMore`
+ * stays undefined because the position in the catalogue is not known.
+ */
+function parseItemsPage(json: unknown, offset?: number): ItemsPage {
   const root = asRecord(json);
   const container = root.ItemResponse ?? root.itemResponse ?? root.items ?? root.elements;
   const candidates = asArray(container);
@@ -66,9 +72,15 @@ function parseItemsPage(json: unknown): ItemsPage {
     if (item) items.push(item);
   }
   const nextCursor = asString(root.nextCursor);
+  const totalItems = asNumber(root.totalItems);
   return {
     items,
-    totalItems: asNumber(root.totalItems),
+    totalItems,
+    // Count what Walmart served, not what parsed: an entry without a SKU is still a row.
+    hasMore:
+      offset === undefined || totalItems === undefined
+        ? undefined
+        : offset + source.length < totalItems,
     nextCursor: nextCursor === "" ? undefined : nextCursor,
   };
 }
@@ -116,10 +128,12 @@ export class ItemsApiImpl implements ItemsApi {
       // when nothing matches, including the perfectly ordinary "this seller has no items yet".
       // That is a result, not a fault, so it surfaces as an empty page. Any other 404 still
       // throws — swallowing them would hide a wrong path or a bad cursor.
-      if (isNoItemsFound(error)) return { items: [], totalItems: 0, nextCursor: undefined };
+      if (isNoItemsFound(error)) {
+        return { items: [], totalItems: 0, hasMore: false, nextCursor: undefined };
+      }
       throw error;
     }
-    return parseItemsPage(result.json);
+    return parseItemsPage(result.json, p.nextCursor === undefined ? (p.offset ?? 0) : undefined);
   }
 
   async *listAll(

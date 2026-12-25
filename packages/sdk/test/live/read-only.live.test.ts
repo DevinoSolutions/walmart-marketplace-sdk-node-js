@@ -41,6 +41,16 @@ describe.skipIf(!liveEnabled)("live (read-only)", () => {
     expect(Number.isInteger(inventory.quantity.amount)).toBe(true);
   });
 
+  it("items.listAll returns every item the catalogue reports, across small pages", async () => {
+    const first = await liveClient().items.list({ limit: 1 });
+    const total = first.totalItems ?? 0;
+    // hasMore must agree with totalItems: a one-row page is partial exactly when total > 1.
+    expect(first.hasMore).toBe(total > 1);
+    const skus = new Set<string>();
+    for await (const item of liveClient().items.listAll({ limit: 7 })) skus.add(item.sku);
+    expect(skus.size).toBe(total);
+  });
+
   it("lists recent orders, then reads one order by id", async () => {
     const page = await liveClient().orders.list({
       createdStartDate: daysAgoIso(30),
